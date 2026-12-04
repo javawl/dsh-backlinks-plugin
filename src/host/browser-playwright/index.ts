@@ -6,13 +6,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type {} from '../browser/index.ts'
-import { PlaywrightBrowserProvider, type ResolvedPlaywrightConfig } from './provider.ts'
+import { defaultScreenshotDir, PlaywrightBrowserProvider, type ResolvedPlaywrightConfig } from './provider.ts'
 
 export const name = 'browser-playwright'
 export const inject = ['browser']
 
 export interface Config {
   readonly userDataDir?: string
+  readonly screenshotDir?: string
   readonly headless?: boolean
   readonly channel?: string
   readonly defaultTimeoutMs?: number
@@ -23,6 +24,7 @@ export interface Config {
 
 export const Config: z<Config> = z.object({
   userDataDir: z.string(),
+  screenshotDir: z.string(),
   headless: z.boolean().default(false),
   channel: z.string().default('chrome'),
   defaultTimeoutMs: z.number().default(15_000),
@@ -36,12 +38,17 @@ export function apply(ctx: Context, config: Config): void {
   if (userDataDir.length === 0) {
     throw new Error('browser-playwright: userDataDir must not be empty')
   }
+  const screenshotDir = (config.screenshotDir ?? process.env.DSH_BACKLINK_SCREENSHOT_DIR ?? defaultScreenshotDir()).trim()
+  if (screenshotDir.length === 0) {
+    throw new Error('browser-playwright: screenshotDir must not be empty')
+  }
   const defaultTimeoutMs = config.defaultTimeoutMs ?? 15_000
   if (!Number.isSafeInteger(defaultTimeoutMs) || defaultTimeoutMs <= 0) {
     throw new Error(`browser-playwright: defaultTimeoutMs must be a positive integer, got ${defaultTimeoutMs}`)
   }
   const resolved: ResolvedPlaywrightConfig = {
     userDataDir,
+    screenshotDir,
     headless: config.headless ?? false,
     channel: config.channel ?? 'chrome',
     defaultTimeoutMs,
@@ -52,4 +59,4 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => ctx.browser.registerProvider(new PlaywrightBrowserProvider(resolved)), 'browser-playwright: provider')
 }
 
-export { PLAYWRIGHT_BROWSER_PROVIDER_ID, PlaywrightBrowserProvider } from './provider.ts'
+export { defaultScreenshotDir, PLAYWRIGHT_BROWSER_PROVIDER_ID, PlaywrightBrowserProvider } from './provider.ts'

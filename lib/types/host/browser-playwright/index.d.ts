@@ -7,6 +7,7 @@ export declare const name = "browser-playwright";
 export declare const inject: string[];
 export interface Config {
     readonly userDataDir?: string;
+    readonly screenshotDir?: string;
     readonly headless?: boolean;
     readonly channel?: string;
     readonly defaultTimeoutMs?: number;
@@ -16,4 +17,4 @@ export interface Config {
 }
 export declare const Config: z<Config>;
 export declare function apply(ctx: Context, config: Config): void;
-export { PLAYWRIGHT_BROWSER_PROVIDER_ID, PlaywrightBrowserProvider } from './provider.ts';
+export { defaultScreenshotDir, PLAYWRIGHT_BROWSER_PROVIDER_ID, PlaywrightBrowserProvider } from './provider.ts';

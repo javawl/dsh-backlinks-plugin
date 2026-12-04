@@ -6,7 +6,7 @@
 
 1. **左侧栏「发布批次」控制台（Web / Desktop）**：30 秒自动刷新批次列表、按批次号/域名搜索、展开查看条目状态、单条或多批次勾选（按批次号倒序）一键创建专属 `backlink-operator` 会话并自动下发 `/backlink-publish`。
 2. **「插件」页面可视化配置卡片**：在左侧栏 **插件（Plugins）** 页内置 `Supermanager`（后端地址 + Agent 令牌）与 `Cloud-mail`（接口地址 + API 令牌）加密配置表单，保存后即时生效，无需重启。
-3. **持久化真机 Chrome 浏览器（`browser` 工具）**：默认使用 `$DSH_HOME/backlink-browser-profile`（`~/.dsh/backlink-browser-profile`）跨目录、跨会话保留 Google OAuth 登录态与站点 Cookie；默认离屏静默运行（`-32000,-32000`），遇到人机验证自动 `bringToFront` 召回窗口，支持按标签页 `page` 并发隔离及 `closeBrowser` 释放内存。
+3. **持久化真机 Chrome 浏览器（`browser` 工具）**：默认使用 `$DSH_HOME/backlink-browser-profile`（`~/.dsh/backlink-browser-profile`）跨目录、跨会话保留 Google OAuth 登录态与站点 Cookie；默认离屏静默运行（`-32000,-32000`），遇到人机验证自动 `bringToFront` 召回窗口，支持按标签页 `page` 并发隔离及 `closeBrowser` 释放内存。标签页自动回收：工作标签 10 分钟无操作自动关闭（含站点弹出的窗口），停靠页（`bringToFront` 召回过的页）最多 3 张、最长保留 24 小时，没有停靠页时浏览器空闲 30 分钟自动关闭、下次导航自动重启；截图落盘到 `~/.dsh/cache/backlink-browser/screenshots`（保留 7 天），不再占用会话内存。
 4. **外链业务与接码工具（`backlinks` 工具）**：批次拉取、租约认领与心跳、防重复发布核验、诚实状态回写、互换徽标入库、自动打标（`免徽章`/`要徽章`/`可复用`/`有盾`/`付费`）及邮箱自动接码。
 5. **随包内置完整作业技能（无工作目录依赖）**：内置 `/backlink-publish`（含 4 份规范与 6 大站点类型 Playbook）和 `/google-session`，在电脑任意项目目录下启动官方 Harness 均可直接使用。
 6. **专属「外链发布专员」预设（`backlink-operator`）**：控制台发起发布时自动使用外链专员人设，不影响日常编程使用的官方默认 `standard` 预设。
@@ -96,9 +96,9 @@ pnpm run test
 {"action":"snapshot","format":"interactive","page":"p1"}
 ```
 
-`text` 读可见文字，`aria` 读角色和无障碍名称，`interactive` 检查整页，额外列出图片、CSS 背景、iframe 和点击定位。查 Google 入口时看完整快照的 `sign-in candidates:`；`signin=google?` 也算候选。点击时把 `css=` 后的值传给 `selector`，没有唯一 CSS 就用 `xy:<x>,<y>`；标记 `(scroll first)` 的控件先滚动再取快照。匿名资源（如 `/static/a3f9.svg`）只会列为图标，需查看截图确认；面板还没出现或快照截断时，先复查再下结论。
+`text` 读可见文字，`aria` 读角色和无障碍名称，`interactive` 检查整页，额外列出图片、CSS 背景、iframe 和点击定位。查 Google 入口时看完整快照的 `sign-in candidates:`；`signin=google?` 也算候选。点击时把 `css=` 后的值传给 `selector`，没有唯一 CSS 就用 `xy:<x>,<y>`；标记 `(scroll first)` 的控件先滚动再取快照。匿名资源（如 `/static/a3f9.svg`）只会列为图标，需人工查看截图确认（`screenshot` 把图片写到磁盘供人核对，模型看不到图像）；面板还没出现或快照截断时，先复查再下结论。
 
-For login walls, run the interactive snapshot above after opening the sign-in panel. Unlike `text` or `aria`, it includes image, background, and iframe evidence even when no accessible name is present. Read `sign-in candidates:` on the complete report and count `signin=google?` as a Google candidate. Click using the reported CSS or `xy:<x>,<y>`; scroll and resnapshot when marked. Inspect anonymous icons visually and recheck reports taken before the panel rendered or marked truncated.
+For login walls, run the interactive snapshot above after opening the sign-in panel. Unlike `text` or `aria`, it includes image, background, and iframe evidence even when no accessible name is present. Read `sign-in candidates:` on the complete report and count `signin=google?` as a Google candidate. Click using the reported CSS or `xy:<x>,<y>`; scroll and resnapshot when marked. Inspect anonymous icons visually (the `screenshot` action writes the image to disk for a person; the model does not see it) and recheck reports taken before the panel rendered or marked truncated.
 
 ```text
 interactive: 8 visible controls on "Sign in to submit" (1 form, password field: yes ×1, email field: yes ×1, mailto links: ×0)

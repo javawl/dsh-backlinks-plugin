@@ -66,13 +66,20 @@ export interface BrowserPageResult {
     readonly title: string;
     readonly text: string;
     readonly truncated: boolean;
+    /** The document arrived but had not finished loading when its navigation timed out. */
+    readonly stillLoading?: boolean;
 }
 export interface BrowserAckedResult {
     readonly kind: 'acked';
+    /** Something the model should know about despite the success, such as a parked page that had to be closed. */
+    readonly notice?: string;
 }
+/** The image lives on disk for humans; it is deliberately not carried in the tool result. */
 export interface BrowserScreenshotResult {
     readonly kind: 'screenshot';
-    readonly pngBase64: string;
+    readonly path: string;
+    readonly width: number;
+    readonly height: number;
 }
 export interface BrowserSession {
     act(command: BrowserCommand, signal?: AbortSignal): Promise<BrowserResult>;
@@ -83,6 +90,6 @@ export interface BrowserAutomationProvider {
     available(): boolean;
     open(signal?: AbortSignal): Promise<BrowserSession>;
 }
-export type BrowserErrorCode = 'BROWSER_DUPLICATE_PROVIDER' | 'BROWSER_PROVIDER_CONFIGURED_MISSING' | 'BROWSER_PROVIDER_CONFIGURED_UNAVAILABLE' | 'BROWSER_PROVIDER_UNAVAILABLE' | 'BROWSER_PROVIDER_AMBIGUOUS' | 'BROWSER_LAUNCH_FAILED' | 'BROWSER_ABORTED' | 'BROWSER_ACTION_FAILED';
+export type BrowserErrorCode = 'BROWSER_DUPLICATE_PROVIDER' | 'BROWSER_PROVIDER_CONFIGURED_MISSING' | 'BROWSER_PROVIDER_CONFIGURED_UNAVAILABLE' | 'BROWSER_PROVIDER_UNAVAILABLE' | 'BROWSER_PROVIDER_AMBIGUOUS' | 'BROWSER_LAUNCH_FAILED' | 'BROWSER_SESSION_CLOSED' | 'BROWSER_ABORTED' | 'BROWSER_ACTION_FAILED';
 export declare class BrowserError extends HarnessError {
 }

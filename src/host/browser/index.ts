@@ -61,10 +61,9 @@ export class BrowserRuntime extends Service {
         return await session.act(command, signal)
       } catch (error) {
         if (error instanceof BrowserError) {
-          if (error.message.includes('has been closed') || error.message.includes('session is closed')) {
-            await this.discardSession()
-          }
-          throw error
+          if (!isSessionGone(error)) throw error
+          await this.discardSession()
+          return await this.resumeAfterClose(command, signal)
         }
         await this.discardSession()
         throw new BrowserError(
@@ -75,6 +74,19 @@ export class BrowserRuntime extends Service {
       }
     }
     return run()
+  }
+
+  /** `navigate` (re)opens the page it names, so it simply runs again on a relaunched session; any other command has lost its page. */
+  private async resumeAfterClose(command: BrowserCommand, signal?: AbortSignal): Promise<BrowserResult> {
+    if (command.kind !== 'navigate') {
+      throw new BrowserError(
+        'browser session is closed; navigate again to relaunch the browser and reopen the page',
+        'BROWSER_SESSION_CLOSED',
+      )
+    }
+    if (signal?.aborted) throw new BrowserError('browser command aborted before dispatch', 'BROWSER_ABORTED')
+    const session = await this.ensureSession(signal)
+    return await session.act(command, signal)
   }
 
   async closeSession(): Promise<void> {
@@ -135,6 +147,11 @@ export class BrowserRuntime extends Service {
       // swallow: closing an already-dead browser
     }
   }
+}
+
+/** The whole session is gone (closed, recycled, or crashed) rather than one of its pages. */
+function isSessionGone(error: BrowserError): boolean {
+  return error.code === 'BROWSER_SESSION_CLOSED' || error.message.includes('has been closed')
 }
 
 interface ResolvableProvider {

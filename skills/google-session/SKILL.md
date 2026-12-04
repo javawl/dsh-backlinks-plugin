@@ -10,7 +10,7 @@ user-invocable: true
 完整规则见 backlink-publish 技能的 [references/google-session.md](../backlink-publish/references/google-session.md)。本技能只做会话操作，不执行批次：
 
 1. `browser navigate` 到 `https://accounts.google.com`（当前活动页即可）。
-2. 已登录（页面显示账号头像/邮箱）→ 跳到第 4 步。未登录 → 告知用户："请在弹出的 Chrome 窗口里亲手完成 Google 登录（含 2FA），密码不会经过我"。然后每 10 秒 `browser snapshot` 轮询，直到出现账号头像/邮箱，最多等 10 分钟；超时如实报告未完成。
+2. 已登录（页面显示账号头像/邮箱）→ 跳到第 4 步。未登录 → 先 `browser bringToFront` 召回窗口（该页成为停靠页，最长保留 24 小时），再告知用户："请在弹出的 Chrome 窗口里亲手完成 Google 登录（含 2FA），密码不会经过我"。然后每 10 秒 `browser snapshot` 轮询，直到出现账号头像/邮箱，最多等 10 分钟；超时如实报告未完成。
 3. 登录完成后 `browser navigate` 到 `https://myaccount.google.com` + `snapshot` 复核。
 4. 向用户报告当前登录的账号（邮箱），确认"谷歌会话已就绪，带 Google 登录的外链站之后会自动通过授权"。
 

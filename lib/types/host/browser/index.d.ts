@@ -24,6 +24,8 @@ export declare class BrowserRuntime extends Service {
     constructor(ctx: Context, config?: BrowserRuntimeConfig);
     registerProvider(provider: BrowserAutomationProvider): () => void;
     act(command: BrowserCommand, signal?: AbortSignal): Promise<BrowserResult>;
+    /** `navigate` (re)opens the page it names, so it simply runs again on a relaunched session; any other command has lost its page. */
+    private resumeAfterClose;
     closeSession(): Promise<void>;
     private ensureSession;
     private launchSession;
