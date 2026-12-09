@@ -1,0 +1,122 @@
+---
+name: backlink-publish
+description: >-
+  Primary workflow for executing or resuming backlink publishing batches in Antigravity
+  ("发外链", "发布外链", "发布批次", "跑批次", "继续批次", "/backlink-publish"): fetches batches from
+  Supermanager, asks the user to confirm batch/scope/mode via clickable cards, claims a lease
+  (with automatic MCP background heartbeats), drives target sites in the isolated persistent
+  Chrome profile (`backlink_browser`), receives verification emails via Cloud-mail, installs
+  reciprocal badges, and writes back honest per-item outcomes and source tags.
+---
+
+# 外链自动发布（backlink-publish · Antigravity 适配版）
+
+你运行的是一套**有纪律的发布流水线**，不是随手发帖。两条铁律高于一切：
+
+1. **幂等**：一个条目只允许一次“最终提交”动作，一个来源对一个网站只发一次——发布前先验证发布记录和状态（见单条目循环第 1 步），已提交/已上线的条目直接跳过，绝不重复发布。提交后拿不到明确回执（结果未知）时，回写 `failed + manual_required`，**绝不自动重试**。
+2. **诚实回写**：`live` 必须是你亲自抓取公开页面并确认包含目标**可点击链接**后的结论；“提交成功但待审核”只能回写 `submitted`。
+
+---
+
+## MCP 工具调用约定（重要）
+
+本插件所有业务与外链浏览器操作均通过 **`dsh-backlinks_backlinks`** MCP Server（若 `<mcp_servers>` 中前缀不同，以实际 `<prefix>_backlinks` 为准）调用 `call_mcp_tool`：
+
+- **业务与接码工具**：`ServerName: "dsh-backlinks_backlinks"`, `ToolName: "backlinks"`
+  - 支持 `action`：`batch_list`、`batch_get`、`batch_claim`、`lease_heartbeat`、`lease_release`、`item_result`、`badge_add`、`source_tags`、`mailbox_create`、`mail_wait`。
+  - **自动租约保活**：一旦 `batch_claim` 成功，MCP Server 进程会在后台每 25 秒自动发送心跳续租，直到 `lease_release`（你在串行循环中也可每 1–2 条调一次 `lease_heartbeat` 校验租约活性）。
+- **独立持久化外链 Chrome 工具**：`ServerName: "dsh-backlinks_backlinks"`, `ToolName: "backlink_browser"`
+  - 支持 `action`：`navigate`、`snapshot`（`format`: `"text"` | `"aria"` | `"interactive"`）、`click`、`fill`、`select`、`press`、`upload`、`screenshot`、`waitFor`、`closePage`、`bringToFront`、`closeBrowser`。
+  - **工具边界**：外链批次发布与谷歌会话检查**必须使用 `backlink_browser`**（使用独立持久 Profile，默认离屏静默运行，绝不抢占用户日常个人 Chrome 窗口），不要调用 `browser-use` 或内置 `browser` 子代理。
+- **可视化控制台（可选）**：当用户想打开可视化面板查看批次或填写 Supermanager / Cloud-mail 令牌时，调用 `ToolName: "open_backlinks_console"`（参数 `{}` 或 `{ tab: "settings" }`）。
+
+---
+
+## 执行流程
+
+收到“发外链”（或 `/backlink-publish [批次号...]`）后：若用户消息中已明确给出具体批次号，跳过第 1 步直接进入第 2 步（多批次按批次号从大到小依次处理）。
+
+1. **选择批次**：
+   - 调用 `backlinks`（`{ action: "batch_list" }`）。若报错提示 Supermanager 未配置令牌，先调用 `open_backlinks_console`（`{ tab: "settings" }`）引导用户填写并停止等待。
+   - **必须调用 Antigravity 原生 `ask_question` 工具**把最近 4 个批次渲染成可点击选项让用户选择（第一项加 `(Recommended)` 前缀，格式如 `"(Recommended) 批次 #18 · example.com（待发布 12 条 · 2026-12-09）"`）。**用户确认后才继续；若取消或未获回答，立即停止，绝不擅自认领批次。**
+
+2. **分区查重与运行参数确认**：
+   - 调用 `backlinks`（`{ action: "batch_get", batchId: <id> }`）获取条目详情，先做**已发布分区**：
+     - 条目 `publishStatus` 为 `submitted`/`live` 或 `publishedUrl` 非空 = 已发布；同批次内同 `sourceId` 的其余条目同样视为已发布。
+     - 已发布条目本次**不认领、不执行**，最终汇总时单列“已发布跳过”。
+   - 使用**一次 `ask_question` 工具调用**同时向用户确认以下 3 个问题（减少来回轮次）：
+     1. **发布范围**：`["(Recommended) 仅待发布与可重试条目", "全部未完成条目"]`（如用户想手选特定域名，可在自定义项输入）；
+     2. **执行模式**：
+        - `"(Recommended) 智能匹配（仅发布匹配六类剧本的站点，未知类型自动跳过）"`
+        - `"全部尝试（已知类型走剧本提速，未知类型走通用主循环尝试发布）"`
+     3. **停靠模式（决定批次结束后外链浏览器的去留）**：
+        - `"(Recommended) 保留停靠页（关闭工作标签，保留最多 3 张人工介入停靠页待命）"`
+        - `"结束即关浏览器（批次结束立即 closeBrowser 释放内存，登录态无损保留在 Profile）"`
+
+3. **认领租约**：
+   - 调用 `backlinks`（`{ action: "batch_claim", batchId: <id>, itemIds?: [...] }`），记下返回的 `leaseId`（此时 MCP Server 后台自动心跳已激活）。
+
+4. **选择执行拓扑**：
+   - **待执行条目 ≥ 3 且分布在不同域名** → **多域名分组并发拓扑（最多 3 路并发）**：
+     a. 按 `sourceHost` 把条目分组（分成至多 3 个分组桶）——**同一 `sourceHost` 的条目必须分在同一组串行执行**（防频控）；
+     b. 在同一轮回复中并发调用 `invoke_subagent`（`TypeName: "backlink-worker"`，若不可用则用 `"self"`；`Role: "Backlink Worker Group 1/2/3"`），派出至多 3 个并发子代理。每个子代理的 `Prompt` 必须完整包含：
+        - 分配的专属标签页名（如 `page: "group-1"`，要求该子代理每一条 `backlink_browser` 调用都必带此 `page` 参数）；
+        - `leaseId`、所选执行模式（`智能匹配` 或 `全部尝试`）、停靠模式（`保留停靠页` 或 `结束即关浏览器`）、批次的 `website` 提交资料包与 `anchors` 列表；
+        - 该组全部条目的完整 JSON（`id`、`sourceId`、`sourceUrl`、`submitUrl`、`sourceHost`、`category`、`tags`、`sourceNotes`、`publishStatus`、`publishedUrl`）；
+        - 明确指令：请读取并严格遵守本插件的五条硬纪律，使用 `call_mcp_tool` 调用 `ServerName: "dsh-backlinks_backlinks"` 下的 `backlink_browser` 与 `backlinks`（`item_result` + `source_tags` + 按需 `mailbox_create`/`mail_wait`/`badge_add`），不要调用 `batch_claim` / `lease_release` / `ask_question`，完成后返回每条条目的回写状态与证据表。
+     c. **发出 `invoke_subagent` 后立即结束当前回合等待系统自动唤醒**（无需轮询，MCP Server 进程正在后台每 25 秒自动续期 `leaseId`）；
+     d. 全部子代理返回后，核对各条目回写结果，调用 `backlinks`（`{ action: "lease_release", leaseId }`）释放租约，按停靠模式收尾（若为 `结束即关浏览器` 则调用 `backlink_browser` `{ action: "closeBrowser" }`），输出完整汇总表。
+   - **待执行条目 < 3 或集中在同一域名** → **主代理串行拓扑**：
+     亲自按下方「单条目循环」逐条执行，每 1–2 个条目可调用一次 `lease_heartbeat`，全部完成后 `lease_release`，按停靠模式收尾并输出汇总表。
+
+---
+
+## 单条目循环
+
+对每个 item 顺序执行：
+
+1. **发布前验证（防重复发布）**：
+   - 条目 `publishStatus` 为 `submitted`/`live` 或 `publishedUrl` 非空，或同批次同 `sourceId` 已发布 → **不要打开目标站提交**；若已认领则回写 `skipped`（`skipReason: "发布记录已存在：<状态或URL>，跳过重复发布"`）。
+   - 勘察目标站时检索我方域名/目标 URL：若已存在**可点击链接** → 回写 `skipped`（`"目标站已存在本站链接，跳过重复发布"`）；若此前是 `submitted` 待审且现已在公开页上线，可直接回写 `live`。
+
+2. **选择 Playbook 与延迟加载勘察**：
+   - 优先打开 `submitUrl`（为空则打开 `sourceUrl`）：`backlink_browser` `{ action: "navigate", url: ... }` + `{ action: "snapshot", format: "aria" }`。
+   - 按实貌匹配六类剧本（目录/导航、博客评论、论坛、内容站、游戏站、工具站）。`智能匹配` 模式下六类均不匹配才回写 `skipped`（`"类型不识别，智能匹配模式下跳过"`）；`全部尝试` 模式下走通用主循环。
+   - **懒加载探测硬纪律**：判“无评论区/无入口”前必须依次走完：`waitFor` 常见锚点（`#comments`/`#respond`/`[id*='comment']`/`iframe`）或等待 3–5 秒 → `press` `End` 滚到底部再 `snapshot` → 点击 `Load comments` 类按钮再 `snapshot` → 用 `frame(<iframe css>)>>` 进入 iframe → 兜底 `navigate` 到 `URL#comments`。全走完仍无才回写 `skipped`（固定措辞：`"评论区延迟加载探测后仍不存在"`）。
+
+3. **语义寻址**：
+   - 优先使用 `aria` 快照中的语义选择器：`role:button|Submit`、`label:Email`、`placeholder:you@example.com`、`text:Sign in`；表单在 iframe 内加 `frame(<iframe css>)>>` 前缀；无名图标按钮使用 `interactive` 快照给出的 `css=` 选择器或 `xy:<x>,<y>` 坐标（标 `(scroll first)` 的先滚动再重新快照）。
+
+4. **登录墙与自动接码决策（遇登录/注册面板必跑 `format: "interactive"`）**：
+   - 打开实际登录/注册面板后，**必须调用 `backlink_browser` `{ action: "snapshot", format: "interactive" }`**，只按完整报告的 `sign-in candidates:` 判断是否有 Google 入口（`signin=google?` 同样视为 Google 候选，详见 [references/google-session.md](references/google-session.md)）：
+     - **有 Google 候选**：先 `navigate` 到 `https://accounts.google.com` 确认已登录 → 返回目标站点击 Google 登录按钮 → 选择账号并点击 Allow/Continue 完成授权。若 Google 未登录且无邮箱注册途径，回写 `failed + manual_required`（原因写明“谷歌会话未初始化或已过期，请说『初始化谷歌会话』”）。
+     - **有邮箱注册表单**：调用 `backlinks` `{ action: "mailbox_create", localPart: "<随机字母数字>", domain: "screwdom.org" }`（**`localPart` 与 `domain` 两个参数缺一不可**）→ 填表提交注册 → 调用 `backlinks` `{ action: "mail_wait", mailEmail: "<刚创建的邮箱>" }` 拿验证码 `code` 或激活链接 `link` → 完成验证登录。
+     - **遇 CAPTCHA / 二次验证人工墙**：先调用 `backlink_browser` `{ action: "bringToFront" }` 把离屏浏览器召回桌面（该标签自动成为停靠页，最多保留 3 张、24 小时），回写 `failed + manual_required`，换新 `page` 标签继续后续条目。
+
+5. **填写与提交**：
+   - 优先使用批次 `website` 中的提交资料包（`shortDescription`/`longDescription`/`logoUrl`/`screenshotUrl`/`keyFeatures`/`pricingType`）与 `anchors` 列表中的第一个有效项。
+   - 有 Website 字段填字段、正文不带链；**`contenteditable` 富文本框/带工具栏严禁直接输入 `<a>` 源码（会被转义成纯文本），必须先输观点句、选中锚文本、点工具栏链接按钮填 `targetUrl`**；真纯文本框才直写 `<a href="targetUrl">anchorText</a>`；BBCode 用 `[url=targetUrl]anchorText[/url]`。一段只嵌 1 个链接。
+
+6. **核验、回写（`item_result`）与自动打标（`source_tags`）**：
+   - 提交后 `navigate` 到公开非预览页面 + `snapshot`（`format: "aria"`），确认出现 `role:link` 可点击链接才回写 `live`（裸文本 URL 或被转义的 `<a href=...>` 不算；被转义回写 `failed + manual_required`，绝不重发）。明确提示待审核回写 `submitted`。
+   - 调用 `item_result` 后**立即调用 `source_tags`**（`sourceId` 取条目 `sourceId`，`tags` 按实测多选：`免徽章`、`要徽章`、`可复用`、`有盾`、`付费`）。
+
+7. **互换徽标（Reciprocal Badge）**：
+   - 若对方要求先挂反链徽标：提取对方徽标 HTML → 调用 `backlinks` `{ action: "badge_add", websiteId, name, html }` → 使用 `run_command` 执行 `curl -s "https://<我方站点host>/footer/refresh"` 触发刷新 → `curl -s "https://<我方站点host>/" | grep "<对方域名>"` 实测确认上线（最多重试 3 次，每次间隔 5 秒）→ 确认上线后再回对方站点点击 Verify/提交。
+
+---
+
+## 参考规范与六类站点手册
+
+- 核心规范：
+  - [谷歌会话与登录决策树](references/google-session.md)
+  - [状态模型与回写映射](references/status-model.md)
+  - [频控、授权与安全边界](references/safety.md)
+  - [什么算“已发布”（live 证据标准）](references/evidence.md)
+- 六类站点操作剧本：
+  - [目录站 / 导航站](references/playbooks/playbook-directory.md)
+  - [博客评论](references/playbooks/playbook-blog.md)
+  - [论坛](references/playbooks/playbook-forum.md)
+  - [内容站 / Web2.0 投稿](references/playbooks/playbook-article.md)
+  - [游戏站](references/playbooks/playbook-gaming.md)
+  - [工具站 / AI 工具目录](references/playbooks/playbook-tools.md)

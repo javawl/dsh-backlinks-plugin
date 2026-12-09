@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "@deepseek-ai/dsh-llm": ["./src/shims/dsh-llm.ts"],
+      "@deepseek-ai/dsh-home-paths": ["./src/shims/dsh-home-paths.ts"]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "../src/shared/backlinks-types.ts",
+    "../src/host/backlinks/types.ts",
+    "../src/host/browser/types.ts",
+    "../src/host/supermanager/provider.ts",
+    "../src/host/cloud-mail/provider.ts",
+    "../src/host/browser-playwright/**/*.ts"
+  ]
+}

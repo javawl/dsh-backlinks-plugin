@@ -1,0 +1,17 @@
+{
+  "name": "dsh-backlinks",
+  "displayName": "Backlinks Publisher",
+  "version": "1.0.0",
+  "description": "Autonomous backlink batch publishing for Antigravity: interactive batch console & settings panel, Supermanager lease workflow with auto-heartbeat, Cloud-mail verification receiver, persistent Chrome automation, and 6 site-category playbooks.",
+  "logo": "assets/logo.svg",
+  "author": "javawl",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/javawl/dsh-backlinks-plugin.git"
+  },
+  "suggestedPrompts": [
+    "打开外链批次控制台查看待发布批次与服务配置",
+    "发外链：拉取待处理批次并按规范自动发布回写",
+    "初始化谷歌会话：在独立外链浏览器中检查或登录 Google 账号"
+  ]
+}

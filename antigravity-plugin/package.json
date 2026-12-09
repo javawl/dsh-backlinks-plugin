@@ -1,0 +1,25 @@
+{
+  "name": "@javawl/antigravity-backlinks-plugin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone Antigravity App plugin bundle for backlink batch publishing, adapted from @javawl/dsh-backlinks-bundle.",
+  "type": "module",
+  "scripts": {
+    "build": "node ./scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --config vitest.config.ts",
+    "validate": "agy plugin validate . --strict"
+  },
+  "dependencies": {
+    "playwright-core": "^1.50.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
+    "zod": "^3.25.0"
+  }
+}

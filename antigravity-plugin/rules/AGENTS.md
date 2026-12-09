@@ -1,0 +1,7 @@
+# Backlinks Publisher Routing & Isolated Browser Boundary
+
+Apply these rules **ONLY** when the user asks to publish backlinks, manage or view Supermanager backlink batches, open the backlink batch console, or initialize/check the backlink Google OAuth session (e.g., "发外链", "发布批次", "跑批次", "打开外链批次控制台", "初始化谷歌会话", `/backlink-publish`, `/google-session`):
+
+1. **Skill Activation**: Always read and follow the `backlink-publish` skill (for batch publishing) or `google-session` skill (for Google login seeding/verification). When the user wants to view the visual console or configure Supermanager / Cloud-mail tokens, call `open_backlinks_console` on the `dsh-backlinks_backlinks` MCP server.
+2. **Isolated Persistent Browser (`backlink_browser` MCP Tool)**: Backlink publishing and `/google-session` MUST use the `backlink_browser` tool on the `dsh-backlinks_backlinks` MCP server. It drives an isolated, dedicated persistent Chrome profile (`~/.dsh/backlink-browser-profile` or plugin data dir) offscreen and surfaces only via `bringToFront` when human CAPTCHA/2FA action is needed — do NOT use `/Users/wl/.local/bin/browser-use` (which attaches to the user's daily personal Chrome) or the sandboxed built-in `browser` subagent for backlink batch execution.
+3. **Zero Interference Outside Backlink Tasks**: For all other general coding, web development, or non-backlink browser testing requests, ignore this plugin and follow the user's standard global rules.
