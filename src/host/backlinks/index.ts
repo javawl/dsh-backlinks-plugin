@@ -6,6 +6,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {
   BacklinkBadgeInput,
+  BacklinkBadgeRemoveResult,
   BacklinkBadgeResult,
   BacklinkBatchDetail,
   BacklinkBatchSourceProvider,
@@ -102,6 +103,10 @@ export class BacklinksRuntime extends Service {
 
   async addBadge(websiteId: number, badge: BacklinkBadgeInput, signal?: AbortSignal): Promise<BacklinkBadgeResult> {
     return this.resolveBatchSource().addBadge(websiteId, badge, signal)
+  }
+
+  async removeBadge(websiteId: number, backlinkId: number, signal?: AbortSignal): Promise<BacklinkBadgeRemoveResult> {
+    return this.resolveBatchSource().removeBadge(websiteId, backlinkId, signal)
   }
 
   async tagSource(sourceId: number, names: readonly string[], signal?: AbortSignal): Promise<BacklinkTagResult> {

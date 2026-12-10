@@ -4,6 +4,7 @@
 
 import type {
   BacklinkBadgeInput,
+  BacklinkBadgeRemoveResult,
   BacklinkBadgeResult,
   BacklinkBatchDetail,
   BacklinkBatchItem,
@@ -17,6 +18,7 @@ import type {
   BacklinkWebsiteAnchor,
 } from '../backlinks/index.ts'
 import { BacklinksError } from '../backlinks/index.ts'
+import { enforceNofollowOnAnchors } from '../../shared/backlinks-types.ts'
 
 export const SUPERMANAGER_BATCH_SOURCE_ID = 'supermanager'
 
@@ -211,13 +213,27 @@ export class SupermanagerBatchSource implements BacklinkBatchSourceProvider {
       method: 'POST',
       payload: {
         name: badge.name,
-        html: badge.html,
+        html: enforceNofollowOnAnchors(badge.html),
         ...(badge.isActive === undefined ? {} : { isActive: badge.isActive }),
       },
     }, signal)
     const record = asRecord(body)
     return {
       backlinkId: toNumber(record.backlinkId),
+      callbackTriggered: record.callbackTriggered === true,
+    }
+  }
+
+  async removeBadge(websiteId: number, backlinkId: number, signal?: AbortSignal): Promise<BacklinkBadgeRemoveResult> {
+    const body = await this.requestJson(
+      `/api/agent/websites/${websiteId}/footer-backlinks/${backlinkId}`,
+      { method: 'DELETE' },
+      signal,
+    )
+    const record = asRecord(body)
+    return {
+      backlinkId: toNumber(record.backlinkId),
+      deleted: record.deleted !== false,
       callbackTriggered: record.callbackTriggered === true,
     }
   }
@@ -271,7 +287,7 @@ export class SupermanagerBatchSource implements BacklinkBatchSourceProvider {
     }
   }
 
-  private async requestJson(path: string, init: { method: 'GET' | 'POST'; payload?: Record<string, unknown> }, signal?: AbortSignal): Promise<unknown> {
+  private async requestJson(path: string, init: { method: 'GET' | 'POST' | 'DELETE'; payload?: Record<string, unknown> }, signal?: AbortSignal): Promise<unknown> {
     if (signal?.aborted) throw new BacklinksError('request aborted', 'BACKLINKS_ABORTED')
     const { baseUrl, token, requestTimeoutMs } = this.resolveConfig()
     const cleanBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl

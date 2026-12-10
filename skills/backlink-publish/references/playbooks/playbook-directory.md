@@ -11,6 +11,6 @@
 6. 提交前 snapshot 复查 URL/分类无误 → 提交 → 记录服务器回执文本。
 
 ## 常见坑
-- 要求互挂徽标（"需要反链"）：**提交前**先走徽标流程——badge_add 入库 → `curl` 我方站点 `/footer/refresh` 回调 → `curl` 我方站点页面 grep 对方域名确认已上线 → 才去对方站点 Verify/提交（详见主技能第 7 步）。
+- 要求互挂徽标（"需要反链"）：回填徽标 HTML 的所有 `<a>` 标签必须强制覆盖为纯 `rel="nofollow"`。**提交前**走徽标流程——`badge_add` 入库 → `curl` 我方站点 `/footer/refresh` → `curl` 我方站点页面 grep 对方域名确认已上线 → 去对方站点 Verify/提交；若当前为默认 `只认证不添加` 模式，提交动作结束后**立即**调用 `badge_remove` + `curl` `/footer/refresh` 撤下（详见主技能第 9 步）。
 - 要求 meta 标签验证：无法在对方站验证我方标签 → manual_required，告诉用户需要在自己网站加什么标签。
 - 收费目录（$ 提示/Stripe）→ skipped（付费）。

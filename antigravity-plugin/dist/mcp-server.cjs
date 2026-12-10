@@ -18886,8 +18886,7 @@ __export(mcp_server_exports, {
   resolveDataDirFromArgs: () => resolveDataDirFromArgs
 });
 module.exports = __toCommonJS(mcp_server_exports);
-var import_node_fs2 = require("node:fs");
-var import_node_os3 = require("node:os");
+var import_node_fs3 = require("node:fs");
 var import_node_path4 = require("node:path");
 
 // node_modules/zod/v3/external.js
@@ -28807,14 +28806,20 @@ var StdioServerTransport = class {
 };
 
 // src/shims/dsh-home-paths.ts
+var import_node_fs = require("node:fs");
 var import_node_os = require("node:os");
 var import_node_path = require("node:path");
-function resolvePluginDataRoot() {
-  const fromEnv = process.env.ANTIGRAVITY_BACKLINKS_DATA_DIR?.trim() || process.env.PLUGIN_DATA?.trim();
+function resolvePluginDataRoot(env = process.env) {
+  const fromEnv = env.ANTIGRAVITY_BACKLINKS_DATA_DIR?.trim() || env.PLUGIN_DATA?.trim();
   if (fromEnv && !fromEnv.includes("${")) {
     return fromEnv;
   }
-  return (0, import_node_path.join)((0, import_node_os.homedir)(), ".gemini", "antigravity", "plugin-data", "dsh-backlinks");
+  const underscoreDir = (0, import_node_path.join)((0, import_node_os.homedir)(), ".gemini", "antigravity", "plugin_data", "dsh-backlinks");
+  const hyphenDir = (0, import_node_path.join)((0, import_node_os.homedir)(), ".gemini", "antigravity", "plugin-data", "dsh-backlinks");
+  if ((0, import_node_fs.existsSync)(hyphenDir) && !(0, import_node_fs.existsSync)(underscoreDir)) {
+    return hyphenDir;
+  }
+  return underscoreDir;
 }
 function dshCachePath(...segments) {
   return (0, import_node_path.join)(resolvePluginDataRoot(), "cache", ...segments);
@@ -28826,6 +28831,98 @@ var import_playwright_core = require("playwright-core");
 // ../src/shared/backlinks-types.ts
 function assertNever2(_value, message) {
   throw new Error(message);
+}
+function findOpeningTagEnd(html, startAfterTagName) {
+  let quote2 = null;
+  for (let i = startAfterTagName; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote2 !== null) {
+      if (ch === quote2) quote2 = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote2 = ch;
+      continue;
+    }
+    if (ch === ">") return i;
+  }
+  return -1;
+}
+function rewriteAnchorOpeningTag(rawTag) {
+  const prefix = rawTag.slice(0, 2);
+  const innerEnd = rawTag.length - 1;
+  const keptChunks = [];
+  let trailingClose = ">";
+  let k2 = 2;
+  while (k2 < innerEnd) {
+    const wsStart = k2;
+    while (k2 < innerEnd && /\s/u.test(rawTag[k2])) k2 += 1;
+    if (k2 >= innerEnd) break;
+    if (rawTag[k2] === "/" && k2 + 1 === innerEnd) {
+      trailingClose = `${rawTag.slice(wsStart, k2)}/>`;
+      break;
+    }
+    const nameStart = k2;
+    while (k2 < innerEnd && !/[\s=/>]/u.test(rawTag[k2])) k2 += 1;
+    if (k2 === nameStart) {
+      keptChunks.push(rawTag.slice(wsStart, k2 + 1));
+      k2 += 1;
+      continue;
+    }
+    const attrName = rawTag.slice(nameStart, k2);
+    const afterName = k2;
+    while (k2 < innerEnd && /\s/u.test(rawTag[k2])) k2 += 1;
+    if (k2 < innerEnd && rawTag[k2] === "=") {
+      k2 += 1;
+      while (k2 < innerEnd && /\s/u.test(rawTag[k2])) k2 += 1;
+      if (k2 < innerEnd && (rawTag[k2] === '"' || rawTag[k2] === "'")) {
+        const q = rawTag[k2];
+        k2 += 1;
+        while (k2 < innerEnd && rawTag[k2] !== q) k2 += 1;
+        if (k2 < innerEnd && rawTag[k2] === q) k2 += 1;
+      } else {
+        while (k2 < innerEnd && !/\s/u.test(rawTag[k2])) {
+          if (rawTag[k2] === "/" && k2 + 1 === innerEnd) break;
+          k2 += 1;
+        }
+      }
+    } else {
+      k2 = afterName;
+    }
+    if (attrName.toLowerCase() !== "rel") {
+      keptChunks.push(rawTag.slice(wsStart, k2));
+    }
+  }
+  return `${prefix}${keptChunks.join("")} rel="nofollow"${trailingClose}`;
+}
+function enforceNofollowOnAnchors(html) {
+  let out = "";
+  let i = 0;
+  while (i < html.length) {
+    if (html.startsWith("<!--", i)) {
+      const commentEnd = html.indexOf("-->", i + 4);
+      if (commentEnd === -1) {
+        out += html.slice(i);
+        break;
+      }
+      out += html.slice(i, commentEnd + 3);
+      i = commentEnd + 3;
+      continue;
+    }
+    if (html[i] === "<" && i + 2 < html.length && (html[i + 1] === "a" || html[i + 1] === "A") && /[\s>/]/u.test(html[i + 2])) {
+      const tagEnd = findOpeningTagEnd(html, i + 2);
+      if (tagEnd === -1) {
+        out += html.slice(i);
+        break;
+      }
+      out += rewriteAnchorOpeningTag(html.slice(i, tagEnd + 1));
+      i = tagEnd + 1;
+      continue;
+    }
+    out += html[i];
+    i += 1;
+  }
+  return out;
 }
 
 // ../node_modules/.pnpm/@deepseek-ai+cosmokit@1.8.6/node_modules/@deepseek-ai/cosmokit/lib/index.js
@@ -32541,6 +32638,9 @@ var BacklinksRuntime = class extends Service {
   async addBadge(websiteId, badge, signal) {
     return this.resolveBatchSource().addBadge(websiteId, badge, signal);
   }
+  async removeBadge(websiteId, backlinkId, signal) {
+    return this.resolveBatchSource().removeBadge(websiteId, backlinkId, signal);
+  }
   async tagSource(sourceId, names, signal) {
     return this.resolveBatchSource().tagSource(sourceId, names, signal);
   }
@@ -32874,13 +32974,26 @@ var SupermanagerBatchSource = class {
       method: "POST",
       payload: {
         name: badge.name,
-        html: badge.html,
+        html: enforceNofollowOnAnchors(badge.html),
         ...badge.isActive === void 0 ? {} : { isActive: badge.isActive }
       }
     }, signal);
     const record2 = asRecord2(body);
     return {
       backlinkId: toNumber(record2.backlinkId),
+      callbackTriggered: record2.callbackTriggered === true
+    };
+  }
+  async removeBadge(websiteId, backlinkId, signal) {
+    const body = await this.requestJson(
+      `/api/agent/websites/${websiteId}/footer-backlinks/${backlinkId}`,
+      { method: "DELETE" },
+      signal
+    );
+    const record2 = asRecord2(body);
+    return {
+      backlinkId: toNumber(record2.backlinkId),
+      deleted: record2.deleted !== false,
       callbackTriggered: record2.callbackTriggered === true
     };
   }
@@ -32976,13 +33089,29 @@ var SupermanagerBatchSource = class {
 };
 
 // src/config-store.ts
-var import_node_fs = require("node:fs");
+var import_node_fs2 = require("node:fs");
 var import_node_os2 = require("node:os");
 var import_node_path3 = require("node:path");
 var DEFAULT_SUPERMANAGER_BASE_URL = "http://127.0.0.1:3000";
 var DEFAULT_CLOUDMAIL_BASE_URL = "https://mail.screwdom.org/api";
 var DEFAULT_REQUEST_TIMEOUT_MS = 3e4;
 var DEFAULT_BROWSER_TIMEOUT_MS = 8e3;
+var DEFAULT_PRESETS = {
+  scope: "pending",
+  mode: "smart",
+  dock: "keep",
+  workerModel: "inherit",
+  badgeMode: "verify_only"
+};
+function normalizePresets(raw) {
+  return {
+    scope: raw?.scope === "all_unfinished" ? "all_unfinished" : DEFAULT_PRESETS.scope,
+    mode: raw?.mode === "all" ? "all" : DEFAULT_PRESETS.mode,
+    dock: raw?.dock === "close" ? "close" : DEFAULT_PRESETS.dock,
+    workerModel: raw?.workerModel === "flash" || raw?.workerModel === "pro" || raw?.workerModel === "flash_lite" ? raw.workerModel : DEFAULT_PRESETS.workerModel,
+    badgeMode: raw?.badgeMode === "keep" ? "keep" : DEFAULT_PRESETS.badgeMode
+  };
+}
 function parseDotEnvText(raw) {
   const out = {};
   for (const line of raw.split(/\r?\n/u)) {
@@ -33014,9 +33143,9 @@ var ConfigStore = class {
     this.homeDir = options.homeDir ?? (0, import_node_os2.homedir)();
   }
   readPersisted() {
-    if (!(0, import_node_fs.existsSync)(this.settingsFile)) return {};
+    if (!(0, import_node_fs2.existsSync)(this.settingsFile)) return {};
     try {
-      const parsed = JSON.parse((0, import_node_fs.readFileSync)(this.settingsFile, "utf8"));
+      const parsed = JSON.parse((0, import_node_fs2.readFileSync)(this.settingsFile, "utf8"));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
       return parsed;
     } catch {
@@ -33026,9 +33155,9 @@ var ConfigStore = class {
   readDshDotEnv() {
     const dshHome = this.env.DSH_HOME?.trim() || (0, import_node_path3.join)(this.homeDir, ".dsh");
     const dotEnvFile = (0, import_node_path3.join)(dshHome, ".env");
-    if (!(0, import_node_fs.existsSync)(dotEnvFile)) return {};
+    if (!(0, import_node_fs2.existsSync)(dotEnvFile)) return {};
     try {
-      return parseDotEnvText((0, import_node_fs.readFileSync)(dotEnvFile, "utf8"));
+      return parseDotEnvText((0, import_node_fs2.readFileSync)(dotEnvFile, "utf8"));
     } catch {
       return {};
     }
@@ -33064,7 +33193,7 @@ var ConfigStore = class {
     }
     const dshHome = this.env.DSH_HOME?.trim() || (0, import_node_path3.join)(this.homeDir, ".dsh");
     const existingDshProfile = (0, import_node_path3.join)(dshHome, "backlink-browser-profile");
-    if ((0, import_node_fs.existsSync)(existingDshProfile)) {
+    if ((0, import_node_fs2.existsSync)(existingDshProfile)) {
       return { userDataDir: existingDshProfile, source: "default" };
     }
     return { userDataDir: (0, import_node_path3.join)(this.dataDir, "backlink-browser-profile"), source: "default" };
@@ -33147,6 +33276,7 @@ var ConfigStore = class {
     return {
       dataDir: this.dataDir,
       settingsFile: this.settingsFile,
+      presets: normalizePresets(persisted.presets),
       supermanager: {
         baseUrl: smBase.value,
         baseUrlSource: smBase.source,
@@ -33164,7 +33294,7 @@ var ConfigStore = class {
       browser: {
         userDataDir: browserDir.userDataDir,
         source: browserDir.source,
-        profileExists: (0, import_node_fs.existsSync)(browserDir.userDataDir),
+        profileExists: (0, import_node_fs2.existsSync)(browserDir.userDataDir),
         screenshotDir
       }
     };
@@ -33184,15 +33314,21 @@ var ConfigStore = class {
     applyField("cloudMailBaseUrl", update.cloudMailBaseUrl);
     applyField("cloudMailToken", update.cloudMailToken);
     applyField("browserProfileDir", update.browserProfileDir);
-    (0, import_node_fs.mkdirSync)((0, import_node_path3.dirname)(this.settingsFile), { recursive: true, mode: 448 });
+    if (update.presets !== void 0) {
+      current.presets = normalizePresets({
+        ...current.presets,
+        ...update.presets
+      });
+    }
+    (0, import_node_fs2.mkdirSync)((0, import_node_path3.dirname)(this.settingsFile), { recursive: true, mode: 448 });
     const tmpFile = `${this.settingsFile}.tmp.${process.pid}.${Date.now()}`;
-    (0, import_node_fs.writeFileSync)(tmpFile, `${JSON.stringify(current, null, 2)}
+    (0, import_node_fs2.writeFileSync)(tmpFile, `${JSON.stringify(current, null, 2)}
 `, { encoding: "utf8", mode: 384 });
     try {
-      (0, import_node_fs.chmodSync)(tmpFile, 384);
+      (0, import_node_fs2.chmodSync)(tmpFile, 384);
     } catch {
     }
-    (0, import_node_fs.renameSync)(tmpFile, this.settingsFile);
+    (0, import_node_fs2.renameSync)(tmpFile, this.settingsFile);
     return this.getPublicSummary();
   }
 };
@@ -33314,6 +33450,7 @@ var BACKLINKS_ACTIONS = [
   "lease_release",
   "item_result",
   "badge_add",
+  "badge_remove",
   "source_tags",
   "mailbox_create",
   "mail_wait"
@@ -33473,11 +33610,22 @@ async function executeBacklinksAction(args, deps, signal) {
       assertBatchSourceReady(deps.batchSource);
       const badge = {
         name: readNonEmpty(args, "name"),
-        html: readNonEmpty(args, "html"),
+        html: enforceNofollowOnAnchors(readNonEmpty(args, "html")),
         ...args.isActive === void 0 ? {} : { isActive: args.isActive !== false }
       };
       const outcome = await deps.batchSource.addBadge(readId(args, "websiteId"), badge, signal);
       summary = `badge ${outcome.backlinkId} created; ` + (outcome.callbackTriggered ? "site refresh callback fired \u2014 still curl the site page to confirm the badge is live" : "site refresh callback did NOT fire \u2014 curl the website footer refresh URL, then verify the badge on the live page");
+      data = outcome;
+      break;
+    }
+    case "badge_remove": {
+      assertBatchSourceReady(deps.batchSource);
+      const outcome = await deps.batchSource.removeBadge(
+        readId(args, "websiteId"),
+        readId(args, "backlinkId"),
+        signal
+      );
+      summary = `badge ${outcome.backlinkId} removed; ` + (outcome.callbackTriggered ? "site refresh callback fired \u2014 still curl the site footer refresh URL to confirm removal" : "site refresh callback did NOT fire \u2014 curl the website footer refresh URL to clear the temporary badge");
       data = outcome;
       break;
     }
@@ -33771,8 +33919,8 @@ function resolveCurrentDir() {
 }
 function readConsoleHtml(explicitPath, env = process.env) {
   const overridePath = env.BACKLINKS_CONSOLE_HTML?.trim() || explicitPath;
-  if (overridePath && (0, import_node_fs2.existsSync)(overridePath)) {
-    return (0, import_node_fs2.readFileSync)(overridePath, "utf8");
+  if (overridePath && (0, import_node_fs3.existsSync)(overridePath)) {
+    return (0, import_node_fs3.readFileSync)(overridePath, "utf8");
   }
   const baseDir = resolveCurrentDir();
   const candidates = [
@@ -33780,16 +33928,11 @@ function readConsoleHtml(explicitPath, env = process.env) {
     (0, import_node_path4.resolve)(baseDir, "../dist/console.html")
   ];
   for (const candidate of candidates) {
-    if ((0, import_node_fs2.existsSync)(candidate)) {
-      return (0, import_node_fs2.readFileSync)(candidate, "utf8");
+    if ((0, import_node_fs3.existsSync)(candidate)) {
+      return (0, import_node_fs3.readFileSync)(candidate, "utf8");
     }
   }
   return '<!doctype html><html lang="zh-CN"><body><p>Console bundle not built yet. Run pnpm --dir antigravity-plugin run build.</p></body></html>';
-}
-function buildPublishPrompt(batchIds) {
-  const sorted = [...new Set(batchIds)].filter((id) => Number.isSafeInteger(id) && id > 0).sort((a, b) => b - a);
-  if (sorted.length === 0) return "/backlink-publish";
-  return `/backlink-publish ${sorted.join(" ")}` + (sorted.length > 1 ? "\n\u8BF7\u6309\u4EE5\u4E0A\u6279\u6B21\u53F7\u987A\u5E8F\u4F9D\u6B21\u53D1\u5E03\uFF0C\u4EC5\u5904\u7406\u8FD9\u4E9B\u6279\u6B21\u3002" : "");
 }
 function toolError(error40) {
   const message = error40 instanceof Error ? error40.message : String(error40);
@@ -33893,8 +34036,7 @@ function createBacklinksMcpServer(options) {
         },
         "com.google.antigravity/ui": {
           entrypoints: [
-            { type: "aux_pane", title: "\u5916\u94FE\u6279\u6B21\u63A7\u5236\u53F0" },
-            { type: "global", title: "\u5916\u94FE\u6279\u6B21\u63A7\u5236\u53F0" }
+            { type: "aux_pane", title: "\u5916\u94FE\u6279\u6B21\u63A7\u5236\u53F0" }
           ]
         }
       }
@@ -33925,14 +34067,15 @@ function createBacklinksMcpServer(options) {
     "backlinks",
     {
       title: "Backlinks Batch & Mailbox Workflow",
-      description: "Run the backlink publish-batch workflow against Supermanager & Cloud-mail: batch_list \u2192 batch_get \u2192 batch_claim (grants a lease with automatic background 25s heartbeat) \u2192 item_result + source_tags \u2192 lease_release; mailbox_create + mail_wait receive verification emails; badge_add installs reciprocal footer badges. Never re-submit already published items (publishStatus submitted/live or publishedUrl set), and report unknown submission outcomes as failed + manual_required.",
+      description: 'Run the backlink publish-batch workflow against Supermanager & Cloud-mail: batch_list \u2192 batch_get \u2192 batch_claim (grants a lease with automatic background 25s heartbeat) \u2192 item_result + source_tags \u2192 lease_release; mailbox_create + mail_wait receive verification emails; badge_add installs reciprocal footer badges (automatically forcing pure rel="nofollow" on all <a> tags) and badge_remove deletes temporary badges right after verify-only submission. Never re-submit already published items (publishStatus submitted/live or publishedUrl set), and report unknown submission outcomes as failed + manual_required.',
       inputSchema: {
         action: external_exports.enum(BACKLINKS_ACTIONS).describe(`One of ${BACKLINKS_ACTIONS.join(", ")}.`),
         batchId: external_exports.number().int().positive().optional().describe("Batch id for batch_get / batch_claim."),
         itemIds: external_exports.array(external_exports.number().int().positive()).optional().describe("Optional explicit plan-item subset for batch_claim; omitted claims pending + retryable."),
         leaseId: external_exports.number().int().positive().optional().describe("Lease id for lease_heartbeat / lease_release."),
         itemId: external_exports.number().int().positive().optional().describe("Plan item id for item_result."),
-        websiteId: external_exports.number().int().positive().optional().describe("Website id for badge_add."),
+        websiteId: external_exports.number().int().positive().optional().describe("Website id for badge_add / badge_remove."),
+        backlinkId: external_exports.number().int().positive().optional().describe("Footer backlink id for badge_remove (returned by badge_add)."),
         sourceId: external_exports.number().int().positive().optional().describe("Source id (target site) for source_tags; from batch item sourceId."),
         status: external_exports.enum(["live", "submitted", "failed", "skipped"]).optional().describe("item_result status: live, submitted, failed, or skipped."),
         publicUrl: external_exports.string().optional().describe("Verified public listing URL (required for live)."),
@@ -33944,7 +34087,7 @@ function createBacklinksMcpServer(options) {
         skipReason: external_exports.string().optional().describe("Why the item is skipped."),
         name: external_exports.string().optional().describe("Badge name for badge_add."),
         tags: external_exports.array(external_exports.string()).optional().describe('source_tags: 1-10 tag names to attach to the target site, e.g. ["\u53EF\u590D\u7528", "\u514D\u5FBD\u7AE0"].'),
-        html: external_exports.string().optional().describe("Badge HTML for badge_add."),
+        html: external_exports.string().optional().describe('Badge HTML for badge_add (all <a> tags are automatically forced to pure rel="nofollow").'),
         isActive: external_exports.boolean().optional().describe("Activate the badge immediately (default true)."),
         localPart: external_exports.string().optional().describe("Mailbox local part for mailbox_create."),
         domain: external_exports.string().optional().describe("Mail domain for mailbox_create (e.g. screwdom.org)."),
@@ -34097,11 +34240,15 @@ function createBacklinksMcpServer(options) {
     }
   );
   mcpServer.registerTool(
-    "app_start_conversation",
+    "app_save_presets",
     {
-      description: "Start a new Antigravity conversation for selected batch IDs via local ConversationService when available (used from Global view where postMessage sendMessage is unavailable).",
+      description: "Persist the user's preferred publish presets (scope, execution mode, browser dock policy, subagent worker model tier, and reciprocal badge verification mode) across console opens.",
       inputSchema: {
-        batchIds: external_exports.array(external_exports.number().int().positive()).min(1)
+        scope: external_exports.enum(["pending", "all_unfinished"]).optional(),
+        mode: external_exports.enum(["smart", "all"]).optional(),
+        dock: external_exports.enum(["keep", "close"]).optional(),
+        workerModel: external_exports.enum(["inherit", "flash", "pro", "flash_lite"]).optional(),
+        badgeMode: external_exports.enum(["verify_only", "keep"]).optional()
       },
       _meta: {
         ui: { visibility: ["app"] }
@@ -34109,52 +34256,18 @@ function createBacklinksMcpServer(options) {
     },
     async (args) => {
       try {
-        const sortedIds = [...new Set(args.batchIds)].sort((a, b) => b - a);
-        const commandText = buildPublishPrompt(sortedIds);
-        const lsAddress = env.ANTIGRAVITY_LS_ADDRESS?.trim();
-        const csrfToken = env.ANTIGRAVITY_CSRF_TOKEN?.trim();
-        const projectId = env.ANTIGRAVITY_PROJECT_ID?.trim();
-        if (lsAddress && csrfToken) {
-          try {
-            const resp = await fetch(
-              `http://${lsAddress}/product.v1.ConversationService/CreateConversation`,
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "Connect-Protocol-Version": "1",
-                  "x-antigravity-csrf-token": csrfToken
-                },
-                body: JSON.stringify({
-                  title: `\u5916\u94FE\u53D1\u5E03 \xB7 \u6279\u6B21 #${sortedIds.join(", #")}`,
-                  tags: ["backlink-publish"],
-                  ...projectId ? { projectId } : {},
-                  prompt: [{ text: commandText }]
-                }),
-                signal: AbortSignal.timeout(8e3)
-              }
-            );
-            if (resp.ok) {
-              const body = await resp.json();
-              return {
-                content: [{ type: "text", text: "started" }],
-                structuredContent: {
-                  started: true,
-                  conversationId: body.conversation?.id ?? null,
-                  commandText
-                }
-              };
-            }
-          } catch {
+        const settings = configStore.saveSettings({
+          presets: {
+            ...args.scope === void 0 ? {} : { scope: args.scope },
+            ...args.mode === void 0 ? {} : { mode: args.mode },
+            ...args.dock === void 0 ? {} : { dock: args.dock },
+            ...args.workerModel === void 0 ? {} : { workerModel: args.workerModel },
+            ...args.badgeMode === void 0 ? {} : { badgeMode: args.badgeMode }
           }
-        }
+        });
         return {
-          content: [{ type: "text", text: "fallback" }],
-          structuredContent: {
-            started: false,
-            conversationId: null,
-            commandText
-          }
+          content: [{ type: "text", text: "saved" }],
+          structuredContent: { presets: settings.presets }
         };
       } catch (error40) {
         return toolError(error40);
@@ -34183,11 +34296,7 @@ function resolveDataDirFromArgs(argv, env) {
       }
     }
   }
-  const fromEnv = env.ANTIGRAVITY_BACKLINKS_DATA_DIR?.trim() || env.PLUGIN_DATA?.trim();
-  if (fromEnv && !fromEnv.includes("${")) {
-    return (0, import_node_path4.resolve)(fromEnv);
-  }
-  return (0, import_node_path4.join)((0, import_node_os3.homedir)(), ".gemini", "antigravity", "plugin-data", "dsh-backlinks");
+  return (0, import_node_path4.resolve)(resolvePluginDataRoot(env));
 }
 async function runCli() {
   const dataDir = resolveDataDirFromArgs(process.argv.slice(2), process.env);

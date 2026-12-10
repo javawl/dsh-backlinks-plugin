@@ -11,7 +11,7 @@ import type {
   BrowserSession,
   BrowserSnapshotCommand,
 } from '../../src/host/browser/types.ts'
-import { assertNever } from '../../src/shared/backlinks-types.ts'
+import { assertNever, enforceNofollowOnAnchors } from '../../src/shared/backlinks-types.ts'
 import type { LeaseKeeper } from './lease-keeper.ts'
 
 export const BACKLINKS_ACTIONS = [
@@ -22,6 +22,7 @@ export const BACKLINKS_ACTIONS = [
   'lease_release',
   'item_result',
   'badge_add',
+  'badge_remove',
   'source_tags',
   'mailbox_create',
   'mail_wait',
@@ -214,7 +215,7 @@ export async function executeBacklinksAction(
       assertBatchSourceReady(deps.batchSource)
       const badge: BacklinkBadgeInput = {
         name: readNonEmpty(args, 'name'),
-        html: readNonEmpty(args, 'html'),
+        html: enforceNofollowOnAnchors(readNonEmpty(args, 'html')),
         ...(args.isActive === undefined ? {} : { isActive: args.isActive !== false }),
       }
       const outcome = await deps.batchSource.addBadge(readId(args, 'websiteId'), badge, signal)
@@ -222,6 +223,20 @@ export async function executeBacklinksAction(
         + (outcome.callbackTriggered
           ? 'site refresh callback fired — still curl the site page to confirm the badge is live'
           : 'site refresh callback did NOT fire — curl the website footer refresh URL, then verify the badge on the live page')
+      data = outcome
+      break
+    }
+    case 'badge_remove': {
+      assertBatchSourceReady(deps.batchSource)
+      const outcome = await deps.batchSource.removeBadge(
+        readId(args, 'websiteId'),
+        readId(args, 'backlinkId'),
+        signal,
+      )
+      summary = `badge ${outcome.backlinkId} removed; `
+        + (outcome.callbackTriggered
+          ? 'site refresh callback fired — still curl the site footer refresh URL to confirm removal'
+          : 'site refresh callback did NOT fire — curl the website footer refresh URL to clear the temporary badge')
       data = outcome
       break
     }

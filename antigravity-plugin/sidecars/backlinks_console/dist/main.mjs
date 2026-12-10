@@ -1,0 +1,3520 @@
+// src/sidecar-server.ts
+import { execFileSync } from "node:child_process";
+import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
+import { dirname as dirname2, resolve as resolve3 } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Response, SidecarApp } from "sidecar_sdk";
+
+// ../node_modules/.pnpm/@deepseek-ai+cosmokit@1.8.6/node_modules/@deepseek-ai/cosmokit/lib/index.js
+function isNullable(value) {
+  return value === null || value === void 0;
+}
+function isPlainObject(data) {
+  return data && typeof data === "object" && !Array.isArray(data);
+}
+function filterKeys(object, filter) {
+  return Object.fromEntries(Object.entries(object).filter(([key, value]) => filter(key, value)));
+}
+function mapValues(object, transform) {
+  return Object.fromEntries(Object.entries(object).map(([key, value]) => [key, transform(value, key)]));
+}
+function pick(source, keys, forced) {
+  if (!keys) return { ...source };
+  const result = {};
+  for (const key of keys) if (forced || source[key] !== void 0) result[key] = source[key];
+  return result;
+}
+function defineProperty(object, key, value) {
+  return Object.defineProperty(object, key, {
+    writable: true,
+    value,
+    enumerable: false
+  });
+}
+var write = Symbol.for("cosmokit.volatile.write");
+function snapshot(value, ancestors = /* @__PURE__ */ new Set()) {
+  if (typeof value === "function") throw new TypeError("volatile config cannot contain functions");
+  if (value === null || typeof value !== "object") return value;
+  if (ancestors.has(value)) throw new TypeError("volatile config cannot contain cycles");
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) return Object.freeze(value.map((item) => snapshot(item, ancestors)));
+    if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw new TypeError("volatile config objects must be plain objects or arrays");
+    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item, ancestors)])));
+  } finally {
+    ancestors.delete(value);
+  }
+}
+function createVolatile(value) {
+  let current = snapshot(value);
+  return Object.freeze({
+    get: () => current,
+    [write]: (value2) => {
+      current = value2;
+    }
+  });
+}
+function isVolatile(value) {
+  return typeof value === "object" && value !== null && write in value;
+}
+function is(type, value) {
+  if (arguments.length === 1) return (value2) => is(type, value2);
+  return type in globalThis && value instanceof globalThis[type] || Object.prototype.toString.call(value).slice(8, -1) === type;
+}
+function isArrayBufferLike(value) {
+  return is("ArrayBuffer", value) || is("SharedArrayBuffer", value);
+}
+function isArrayBufferSource(value) {
+  return isArrayBufferLike(value) || ArrayBuffer.isView(value);
+}
+var Binary;
+(function(Binary2) {
+  Binary2.is = isArrayBufferLike;
+  Binary2.isSource = isArrayBufferSource;
+  function fromSource(source) {
+    if (ArrayBuffer.isView(source)) return source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+    else return source;
+  }
+  Binary2.fromSource = fromSource;
+  function toBase64(source) {
+    source = fromSource(source);
+    if (typeof Buffer !== "undefined") return Buffer.from(source).toString("base64");
+    let binary = "";
+    const bytes = new Uint8Array(source);
+    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+  }
+  Binary2.toBase64 = toBase64;
+  function fromBase64(source) {
+    if (typeof Buffer !== "undefined") return fromSource(Buffer.from(source, "base64"));
+    return Uint8Array.from(atob(source), (c) => c.charCodeAt(0));
+  }
+  Binary2.fromBase64 = fromBase64;
+  function toHex(source) {
+    source = fromSource(source);
+    if (typeof Buffer !== "undefined") return Buffer.from(source).toString("hex");
+    return Array.from(new Uint8Array(source), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  Binary2.toHex = toHex;
+  function fromHex(source) {
+    if (typeof Buffer !== "undefined") return fromSource(Buffer.from(source, "hex"));
+    const hex = source.length % 2 === 0 ? source : source.slice(0, source.length - 1);
+    const buffer = [];
+    for (let i = 0; i < hex.length; i += 2) buffer.push(parseInt(`${hex[i]}${hex[i + 1]}`, 16));
+    return Uint8Array.from(buffer).buffer;
+  }
+  Binary2.fromHex = fromHex;
+})(Binary || (Binary = {}));
+var base64ToArrayBuffer = Binary.fromBase64;
+var arrayBufferToBase64 = Binary.toBase64;
+var hexToArrayBuffer = Binary.fromHex;
+var arrayBufferToHex = Binary.toHex;
+function clone(source, refs = /* @__PURE__ */ new Map()) {
+  if (!source || typeof source !== "object") return source;
+  if (is("Date", source)) return new Date(source.valueOf());
+  if (is("RegExp", source)) return new RegExp(source.source, source.flags);
+  if (isArrayBufferLike(source)) return source.slice(0);
+  if (ArrayBuffer.isView(source)) return source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+  const cached = refs.get(source);
+  if (cached) return cached;
+  if (Array.isArray(source)) {
+    const result2 = [];
+    refs.set(source, result2);
+    source.forEach((value, index) => {
+      result2[index] = Reflect.apply(clone, null, [value, refs]);
+    });
+    return result2;
+  }
+  const result = Object.create(Object.getPrototypeOf(source));
+  refs.set(source, result);
+  for (const key of Reflect.ownKeys(source)) {
+    const descriptor = { ...Reflect.getOwnPropertyDescriptor(source, key) };
+    if ("value" in descriptor) descriptor.value = Reflect.apply(clone, null, [descriptor.value, refs]);
+    Reflect.defineProperty(result, key, descriptor);
+  }
+  return result;
+}
+function deepEqual(a, b, strict) {
+  const ancestors = /* @__PURE__ */ new Set();
+  function compare(a2, b2) {
+    if (a2 === b2) return true;
+    if (isVolatile(a2) || isVolatile(b2)) return isVolatile(a2) && isVolatile(b2);
+    if (!strict && isNullable(a2) && isNullable(b2)) return true;
+    if (typeof a2 !== typeof b2 || typeof a2 !== "object" || !a2 || !b2) return false;
+    if (ancestors.has(a2)) return false;
+    function check(test, then) {
+      return test(a2) ? test(b2) ? then(a2, b2) : false : test(b2) ? false : void 0;
+    }
+    ancestors.add(a2);
+    try {
+      return check(Array.isArray, (a3, b3) => {
+        if (a3.length !== b3.length) return false;
+        for (let index = 0; index < a3.length; index++) if (!compare(a3[index], b3[index])) return false;
+        return true;
+      }) ?? check(is("Date"), (a3, b3) => a3.valueOf() === b3.valueOf()) ?? check(is("URL"), (a3, b3) => a3.href === b3.href) ?? check(is("RegExp"), (a3, b3) => a3.source === b3.source && a3.flags === b3.flags) ?? check(isArrayBufferLike, (a3, b3) => {
+        if (a3.byteLength !== b3.byteLength) return false;
+        const viewA = new Uint8Array(a3);
+        const viewB = new Uint8Array(b3);
+        for (let i = 0; i < viewA.length; i++) if (viewA[i] !== viewB[i]) return false;
+        return true;
+      }) ?? ((!strict || [a2, b2].every((value) => Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)) && Object.keys({
+        ...a2,
+        ...b2
+      }).every((key) => compare(a2[key], b2[key])));
+    } finally {
+      ancestors.delete(a2);
+    }
+  }
+  return compare(a, b);
+}
+function tokenize(source, delimiters, delimiter) {
+  const output = [];
+  let state = 0;
+  for (let i = 0; i < source.length; i++) {
+    const code = source.charCodeAt(i);
+    if (code >= 65 && code <= 90) {
+      if (state === 1) {
+        const next = source.charCodeAt(i + 1);
+        if (next >= 97 && next <= 122) output.push(delimiter);
+        output.push(code + 32);
+      } else {
+        if (state !== 0) output.push(delimiter);
+        output.push(code + 32);
+      }
+      state = 1;
+    } else if (code >= 97 && code <= 122) {
+      output.push(code);
+      state = 2;
+    } else if (delimiters.includes(code)) {
+      if (state !== 0) output.push(delimiter);
+      state = 0;
+    } else output.push(code);
+  }
+  return String.fromCharCode(...output);
+}
+function paramCase(source) {
+  return tokenize(source, [45, 95], 45);
+}
+var hyphenate = paramCase;
+var Time;
+(function(Time2) {
+  Time2.millisecond = 1;
+  Time2.second = 1e3;
+  Time2.minute = Time2.second * 60;
+  Time2.hour = Time2.minute * 60;
+  Time2.day = Time2.hour * 24;
+  Time2.week = Time2.day * 7;
+  let timezoneOffset = (/* @__PURE__ */ new Date()).getTimezoneOffset();
+  function setTimezoneOffset(offset) {
+    timezoneOffset = offset;
+  }
+  Time2.setTimezoneOffset = setTimezoneOffset;
+  function getTimezoneOffset() {
+    return timezoneOffset;
+  }
+  Time2.getTimezoneOffset = getTimezoneOffset;
+  function getDateNumber(date2 = /* @__PURE__ */ new Date(), offset) {
+    if (typeof date2 === "number") date2 = new Date(date2);
+    if (offset === void 0) offset = timezoneOffset;
+    return Math.floor((date2.valueOf() / Time2.minute - offset) / 1440);
+  }
+  Time2.getDateNumber = getDateNumber;
+  function fromDateNumber(value, offset) {
+    const date2 = new Date(value * Time2.day);
+    if (offset === void 0) offset = timezoneOffset;
+    return new Date(+date2 + offset * Time2.minute);
+  }
+  Time2.fromDateNumber = fromDateNumber;
+  const numeric = /\d+(?:\.\d+)?/.source;
+  const timeRegExp = new RegExp(`^${[
+    "w(?:eek(?:s)?)?",
+    "d(?:ay(?:s)?)?",
+    "h(?:our(?:s)?)?",
+    "m(?:in(?:ute)?(?:s)?)?",
+    "s(?:ec(?:ond)?(?:s)?)?"
+  ].map((unit) => `(${numeric}${unit})?`).join("")}$`);
+  function parseTime(source) {
+    const capture = timeRegExp.exec(source);
+    if (!capture) return 0;
+    return (parseFloat(capture[1]) * Time2.week || 0) + (parseFloat(capture[2]) * Time2.day || 0) + (parseFloat(capture[3]) * Time2.hour || 0) + (parseFloat(capture[4]) * Time2.minute || 0) + (parseFloat(capture[5]) * Time2.second || 0);
+  }
+  Time2.parseTime = parseTime;
+  function parseDate(date2) {
+    const parsed = parseTime(date2);
+    if (parsed) date2 = Date.now() + parsed;
+    else if (/^\d{1,2}(:\d{1,2}){1,2}$/.test(date2)) date2 = `${(/* @__PURE__ */ new Date()).toLocaleDateString()}-${date2}`;
+    else if (/^\d{1,2}-\d{1,2}-\d{1,2}(:\d{1,2}){1,2}$/.test(date2)) date2 = `${(/* @__PURE__ */ new Date()).getFullYear()}-${date2}`;
+    return date2 ? new Date(date2) : /* @__PURE__ */ new Date();
+  }
+  Time2.parseDate = parseDate;
+  function format(ms) {
+    const abs = Math.abs(ms);
+    if (abs >= Time2.day - Time2.hour / 2) return Math.round(ms / Time2.day) + "d";
+    else if (abs >= Time2.hour - Time2.minute / 2) return Math.round(ms / Time2.hour) + "h";
+    else if (abs >= Time2.minute - Time2.second / 2) return Math.round(ms / Time2.minute) + "m";
+    else if (abs >= Time2.second) return Math.round(ms / Time2.second) + "s";
+    return ms + "ms";
+  }
+  Time2.format = format;
+  function toDigits(source, length = 2) {
+    return source.toString().padStart(length, "0");
+  }
+  Time2.toDigits = toDigits;
+  function template(template2, time = /* @__PURE__ */ new Date()) {
+    return template2.replace("yyyy", time.getFullYear().toString()).replace("yy", time.getFullYear().toString().slice(2)).replace("MM", toDigits(time.getMonth() + 1)).replace("dd", toDigits(time.getDate())).replace("hh", toDigits(time.getHours())).replace("mm", toDigits(time.getMinutes())).replace("ss", toDigits(time.getSeconds())).replace("SSS", toDigits(time.getMilliseconds(), 3));
+  }
+  Time2.template = template;
+})(Time || (Time = {}));
+
+// ../node_modules/.pnpm/@deepseek-ai+cordis@4.0.5_@deepseek-ai+cordis-plugin-include@1.0.10_@deepseek-ai+cordis-plugin-loader@1.0.6/node_modules/@deepseek-ai/cordis/lib/index.js
+var DisposableList = class {
+  sn = 0;
+  map = /* @__PURE__ */ new Map();
+  weak = /* @__PURE__ */ new WeakMap();
+  get length() {
+    return this.map.size;
+  }
+  push(value) {
+    const sn = ++this.sn;
+    this.map.set(sn, value);
+    this.weak.set(value, sn);
+    return () => this.map.delete(sn);
+  }
+  delete(value) {
+    const sn = this.weak.get(value);
+    if (!sn) return false;
+    return this.map.delete(sn);
+  }
+  clear() {
+    const values = [...this.map.values()];
+    this.map.clear();
+    return values.reverse();
+  }
+  [Symbol.iterator]() {
+    return this.map.values();
+  }
+  [Symbol.for("nodejs.util.inspect.custom")]() {
+    return [...this];
+  }
+};
+var symbols = {
+  shadow: Symbol.for("cordis.shadow"),
+  receiver: Symbol.for("cordis.receiver"),
+  original: Symbol.for("cordis.original"),
+  metadata: Symbol.for("cordis.metadata"),
+  initHooks: Symbol.for("cordis.initHooks"),
+  checkProto: Symbol.for("cordis.checkProto"),
+  effect: Symbol.for("cordis.effect"),
+  filter: Symbol.for("cordis.filter"),
+  isolate: Symbol.for("cordis.isolate"),
+  intercept: Symbol.for("cordis.intercept"),
+  init: Symbol.for("cordis.init"),
+  check: Symbol.for("cordis.check"),
+  config: Symbol.for("cordis.config"),
+  invoke: Symbol.for("cordis.invoke"),
+  extend: Symbol.for("cordis.extend"),
+  tracker: Symbol.for("cordis.tracker"),
+  resolveConfig: Symbol.for("cordis.resolveConfig")
+};
+var GeneratorFunction = function* () {
+}.constructor;
+var AsyncGeneratorFunction = async function* () {
+}.constructor;
+function isConstructor(func) {
+  if (!func.prototype) return false;
+  if (func instanceof GeneratorFunction) return false;
+  if (AsyncGeneratorFunction !== Function && func instanceof AsyncGeneratorFunction) return false;
+  return true;
+}
+function joinPrototype(proto1, proto2) {
+  if (proto1 === Object.prototype) return proto2;
+  const result = Object.create(joinPrototype(Object.getPrototypeOf(proto1), proto2));
+  for (const key of Reflect.ownKeys(proto1)) Object.defineProperty(result, key, Object.getOwnPropertyDescriptor(proto1, key));
+  return result;
+}
+function isObject(value) {
+  return value && (typeof value === "object" || typeof value === "function");
+}
+function getPropertyDescriptor(target, prop) {
+  let proto = target;
+  while (proto) {
+    const desc = Reflect.getOwnPropertyDescriptor(proto, prop);
+    if (desc) return desc;
+    proto = Object.getPrototypeOf(proto);
+  }
+}
+function getTraceable(ctx, value) {
+  if (!isObject(value)) return value;
+  if (Object.hasOwn(value, symbols.shadow)) return Object.getPrototypeOf(value);
+  const tracker = value[symbols.tracker];
+  if (!tracker) return value;
+  return createTraceable(ctx, value, tracker);
+}
+function withProps(target, props) {
+  if (!props) return target;
+  return new Proxy(target, {
+    get: (target2, prop, receiver) => {
+      if (prop in props && prop !== "constructor") return Reflect.get(props, prop, receiver);
+      return Reflect.get(target2, prop, receiver);
+    },
+    set: (target2, prop, value, receiver) => {
+      if (prop in props && prop !== "constructor") return Reflect.set(props, prop, value, receiver);
+      return Reflect.set(target2, prop, value, receiver);
+    }
+  });
+}
+function withProp(target, prop, value) {
+  return withProps(target, Object.defineProperty(/* @__PURE__ */ Object.create(null), prop, {
+    value,
+    writable: false
+  }));
+}
+function createShadow(ctx, target, property2, receiver) {
+  if (!property2) return receiver;
+  const origin = Reflect.getOwnPropertyDescriptor(target, property2)?.value;
+  if (!origin) return receiver;
+  return withProp(receiver, property2, ctx.extend({ [symbols.shadow]: origin }));
+}
+function createShadowMethod(ctx, value, outer, shadow) {
+  return new Proxy(value, { apply: (target, thisArg, args) => {
+    if (thisArg === outer) thisArg = shadow;
+    return getTraceable(ctx, Reflect.apply(target, thisArg, args));
+  } });
+}
+function createTraceable(ctx, value, tracker) {
+  if (ctx[symbols.shadow] && !tracker.noShadow) ctx = Object.getPrototypeOf(ctx);
+  const proxy = new Proxy(value, {
+    get: (target, prop, receiver) => {
+      if (prop === symbols.original) return target;
+      if (prop === tracker.property) return ctx;
+      if (typeof prop === "symbol") return Reflect.get(target, prop, receiver);
+      if (tracker.associate && ctx.reflect.props[`${tracker.associate}.${prop}`]) return Reflect.get(ctx, `${tracker.associate}.${prop}`, withProp(ctx, symbols.receiver, receiver));
+      let shadow, innerValue;
+      const desc = getPropertyDescriptor(target, prop);
+      if (desc && "value" in desc) innerValue = desc.value;
+      else {
+        shadow = createShadow(ctx, target, tracker.property, receiver);
+        innerValue = Reflect.get(target, prop, shadow);
+      }
+      const innerTracker = innerValue?.[symbols.tracker];
+      if (innerTracker) return createTraceable(ctx, innerValue, innerTracker);
+      else if (!tracker.noShadow && typeof innerValue === "function") {
+        shadow ??= createShadow(ctx, target, tracker.property, receiver);
+        return createShadowMethod(ctx, innerValue, receiver, shadow);
+      } else return innerValue;
+    },
+    set: (target, prop, value2, receiver) => {
+      if (prop === symbols.original) return false;
+      if (prop === tracker.property) return false;
+      if (typeof prop === "symbol") return Reflect.set(target, prop, value2, receiver);
+      if (tracker.associate && ctx.reflect.props[`${tracker.associate}.${prop}`]) return Reflect.set(ctx, `${tracker.associate}.${prop}`, value2, withProp(ctx, symbols.receiver, receiver));
+      const shadow = createShadow(ctx, target, tracker.property, receiver);
+      return Reflect.set(target, prop, value2, shadow);
+    },
+    apply: (target, thisArg, args) => {
+      return applyTraceable(proxy, target, thisArg, args);
+    }
+  });
+  return proxy;
+}
+function applyTraceable(proxy, value, thisArg, args) {
+  if (!value[symbols.invoke]) return Reflect.apply(value, thisArg, args);
+  return value[symbols.invoke].apply(proxy, args);
+}
+function createCallable(name, proto, tracker) {
+  const self = function(...args) {
+    return applyTraceable(createTraceable(self["ctx"], self, tracker), self, this, args);
+  };
+  defineProperty(self, "name", name);
+  return Object.setPrototypeOf(self, proto);
+}
+function handleError(info, reason, getOuterStack) {
+  const innerLines = info.error.stack.split("\n");
+  if (typeof reason?.stack !== "string") {
+    const outerError = new Error(reason);
+    const lines2 = outerError.stack.split("\n");
+    lines2.splice(1, Infinity, ...getOuterStack());
+    outerError.stack = lines2.join("\n");
+    throw outerError;
+  }
+  const lines = reason.stack.split("\n");
+  let index = lines.indexOf(innerLines[2]);
+  if (index === -1) throw reason;
+  index -= info.offset;
+  while (index > 0) {
+    if (!lines[index - 1].endsWith(" (<anonymous>)")) break;
+    index -= 1;
+  }
+  lines.splice(index, Infinity, ...getOuterStack());
+  reason.stack = lines.join("\n");
+  throw reason;
+}
+function composeError(callback, getOuterStack = buildOuterStack()) {
+  const info = {
+    offset: 1,
+    error: /* @__PURE__ */ new Error()
+  };
+  try {
+    const result = callback(info);
+    if (isObject(result) && "then" in result) return result.then(void 0, (reason) => handleError(info, reason, getOuterStack));
+    else return result;
+  } catch (reason) {
+    handleError(info, reason, getOuterStack);
+  }
+}
+function buildOuterStack(offset = 0) {
+  const outerError = /* @__PURE__ */ new Error();
+  return () => outerError.stack.split("\n").slice(3 + offset);
+}
+function isBailed(value) {
+  return value !== null && value !== false && value !== void 0;
+}
+var EventsService = class {
+  ctx;
+  _hooks = {};
+  constructor(ctx) {
+    this.ctx = ctx;
+    defineProperty(this, symbols.tracker, {
+      property: "ctx",
+      noShadow: true
+    });
+    this.on("internal/listener", function(name, listener, options) {
+      if (name === "internal/update" && !options.global) return (this.fiber._hooks["internal/update"] ??= new DisposableList())[options.prepend ? "unshift" : "push"](listener);
+    });
+    this.on("internal/update", function(config, noSave, next) {
+      const cbs = [...this._hooks["internal/update"] || []];
+      const _next = () => {
+        return (cbs.shift() ?? next).call(this, config, noSave, _next);
+      };
+      return _next();
+    }, {
+      global: true,
+      prepend: true
+    });
+  }
+  /**
+  * Resolve listeners for one dispatch and apply context filtering.
+  *
+  * @param type — the dispatch mode, reported on `internal/dispatch`.
+  * @param args — the raw dispatch arguments; consumed up to the event name.
+  * @returns the matching listener callbacks, bound to the dispatch `this`.
+  */
+  dispatch(type, args) {
+    const thisArg = typeof args[0] === "object" || typeof args[0] === "function" ? args.shift() : null;
+    const name = args.shift();
+    if (!name.startsWith("internal/")) this.emit("internal/dispatch", type, name, args, thisArg);
+    const filter = thisArg?.[Context.filter];
+    return (this._hooks[name] || []).filter((hook) => hook.global || !filter || filter.call(thisArg, hook.ctx)).map((hook) => hook.callback.bind(thisArg));
+  }
+  /**
+  * Run listeners concurrently and wait for all of them.
+  *
+  * @param args — optional `this`, the event name, then listener arguments.
+  * @returns a promise resolving once every listener has settled.
+  */
+  async parallel(...args) {
+    const errors = (await Promise.allSettled(this.dispatch("emit", args).map(async (cb) => cb(...args)))).filter((result) => result.status === "rejected");
+    if (errors.length) throw new AggregateError(errors.map((error) => error.reason));
+  }
+  /**
+  * Run listeners synchronously without waiting for returned promises.
+  *
+  * @param args — optional `this`, the event name, then listener arguments.
+  */
+  emit(...args) {
+    this.dispatch("emit", args).map((cb) => cb(...args));
+  }
+  /**
+  * Run listeners in order, awaiting each, until one returns a bail value.
+  *
+  * @param args — optional `this`, the event name, then listener arguments.
+  * @returns the first bail value (see {@link isBailed}), if any.
+  */
+  async serial(...args) {
+    for (const cb of this.dispatch("serial", args)) {
+      const result = await cb(...args);
+      if (isBailed(result)) return result;
+    }
+  }
+  /**
+  * Run listeners synchronously until one returns a bail value.
+  *
+  * @param args — optional `this`, the event name, then listener arguments.
+  * @returns the first bail value (see {@link isBailed}), if any.
+  */
+  bail(...args) {
+    for (const cb of this.dispatch("bail", args)) {
+      const result = cb(...args);
+      if (isBailed(result)) return result;
+    }
+  }
+  /**
+  * Compose listeners around the final `next` callback.
+  *
+  * The last dispatch argument is treated as the innermost `next`. Listeners
+  * run outermost-first; a listener that does not call `next()` vetoes the
+  * rest of the chain, including the built-in behavior.
+  *
+  * @param args — optional `this`, the event name, listener arguments, then `next`.
+  * @returns the outermost listener's return value.
+  */
+  waterfall(...args) {
+    const cbs = this.dispatch("waterfall", args);
+    const inner = args.pop();
+    const next = () => {
+      return (cbs.shift() ?? inner)(...args);
+    };
+    args.push(next);
+    return next();
+  }
+  /**
+  * Store a listener record as an effect on the current fiber.
+  *
+  * @param label — effect label shown in fiber diagnostics.
+  * @param hooks — the listener list for one event.
+  * @param callback — the listener to store.
+  * @param options — placement and filtering options.
+  * @returns a disposer that unregisters the listener.
+  */
+  register(label, hooks, callback, options) {
+    const method = options.prepend ? "unshift" : "push";
+    return this.ctx.fiber.effect(() => {
+      hooks[method]({
+        ctx: this.ctx,
+        callback,
+        ...options
+      });
+      return () => this.unregister(hooks, callback);
+    }, label);
+  }
+  /**
+  * Remove a stored listener record.
+  *
+  * @param hooks — the listener list for one event.
+  * @param callback — the listener to remove.
+  * @returns `true` if the listener was found and removed.
+  */
+  unregister(hooks, callback) {
+    const index = hooks.findIndex((hook) => hook.callback === callback);
+    if (index >= 0) {
+      hooks.splice(index, 1);
+      return true;
+    }
+  }
+  /**
+  * Register an event listener owned by the current fiber.
+  *
+  * The listener is removed automatically when the fiber unloads. Throws
+  * `CordisError('INACTIVE_EFFECT')` if the fiber is already disposed.
+  *
+  * @param name — the event name to listen for.
+  * @param listener — called with the dispatch arguments.
+  * @param options — listener options; a boolean is shorthand for `prepend`.
+  * @returns a disposer removing the listener; `true` if it was still registered.
+  */
+  on(name, listener, options) {
+    if (typeof options !== "object") options = { prepend: options };
+    this.ctx.fiber.assertActive();
+    listener = this.ctx.reflect.bind(listener);
+    const result = this.bail(this.ctx, "internal/listener", name, listener, options);
+    if (result) return result;
+    const hooks = this._hooks[name] ||= [];
+    const label = `ctx.on(${typeof name === "string" ? JSON.stringify(name) : name.toString()})`;
+    return this.register(label, hooks, listener, options);
+  }
+  /**
+  * Register an event listener that disposes itself after the first call.
+  *
+  * @param name — the event name to listen for.
+  * @param listener — called at most once with the dispatch arguments.
+  * @param options — listener options; a boolean is shorthand for `prepend`.
+  * @returns a disposer removing the listener; `true` if it was still registered.
+  */
+  once(name, listener, options) {
+    const dispose = this.on(name, function(...args) {
+      dispose();
+      return listener.apply(this, args);
+    }, options);
+    return dispose;
+  }
+};
+var defaultFormatters = {
+  s: (value) => String(value),
+  d: (value) => Math.trunc(Number(value)),
+  i: (value) => Math.trunc(Number(value)),
+  f: (value) => Number(value),
+  o: (value) => JSON.stringify(value),
+  O: (value) => JSON.stringify(value),
+  c: () => "",
+  C: (value, exporter, message) => {
+    return Logger.color(exporter, Logger.code(message.name, exporter.colors), value);
+  }
+};
+function isAggregateError(error) {
+  return error instanceof Error && Array.isArray(error["errors"]);
+}
+var Logger = class {
+  service;
+  static color(exporter, code, value, decoration = "") {
+    if (!exporter.colors) return "" + value;
+    return `\x1B[3${code < 8 ? code : "8;5;" + code}${exporter.colors >= 2 ? decoration : ""}m${value}\x1B[0m`;
+  }
+  static code(name, level) {
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) {
+      hash = (hash << 3) - hash + name.charCodeAt(i) + 13;
+      hash |= 0;
+    }
+    const colors = !level ? [] : level >= 2 ? c256 : c16;
+    return colors[Math.abs(hash) % colors.length];
+  }
+  static format(exporter, message) {
+    const args = message.args.slice();
+    if (args[0] instanceof Error) {
+      args[0] = args[0].stack || args[0].message;
+      args.unshift("%s");
+    } else if (typeof args[0] !== "string") args.unshift("%o");
+    let format = args.shift();
+    format = format.replace(/%([a-zA-Z%])/g, (match, char) => {
+      if (match === "%%") return "%";
+      const formatter = exporter.formatters?.[char] ?? defaultFormatters[char];
+      if (typeof formatter === "function") return formatter(args.shift(), exporter, message);
+      return match;
+    });
+    const oFormatter = exporter.formatters?.o ?? defaultFormatters.o;
+    for (let arg of args) {
+      if (typeof arg === "object" && arg) arg = oFormatter(arg, exporter, message);
+      format += " " + arg;
+    }
+    const { maxLength = 10240 } = exporter;
+    return format.split(/\r?\n/g).map((line) => {
+      return line.slice(0, maxLength) + (line.length > maxLength ? "..." : "");
+    }).join("\n");
+  }
+  constructor(options, service) {
+    this.service = service;
+    Object.assign(this, options);
+    this.error = this._method("error", 0);
+    this.info = this._method("info", 1);
+    this.warn = this._method("warn", 2);
+    this.debug = this._method("debug", 3);
+  }
+  _method(type, level) {
+    return (...args) => {
+      if (args.length === 1 && args[0] instanceof Error) {
+        if (args[0].cause) this[type](args[0].cause);
+        else if (isAggregateError(args[0])) {
+          args[0].errors.forEach((error) => this[type](error));
+          return;
+        }
+      }
+      const sn = ++this.service._snMessage;
+      const ts = Date.now();
+      for (const exporter of this.service.exporters.values()) {
+        if ((exporter.levels?.[this.name] ?? exporter.levels?.default ?? this.level ?? 1) < level) continue;
+        const message = {
+          sn,
+          ts,
+          type,
+          level,
+          name: this.name,
+          ...this.meta,
+          args
+        };
+        exporter.export(message);
+      }
+    };
+  }
+};
+var c16 = [
+  6,
+  2,
+  3,
+  4,
+  5,
+  1
+];
+var c256 = [
+  20,
+  21,
+  26,
+  27,
+  32,
+  33,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  56,
+  57,
+  62,
+  63,
+  68,
+  69,
+  74,
+  75,
+  76,
+  77,
+  78,
+  79,
+  80,
+  81,
+  92,
+  93,
+  98,
+  99,
+  112,
+  113,
+  129,
+  134,
+  135,
+  148,
+  149,
+  160,
+  161,
+  162,
+  163,
+  164,
+  165,
+  166,
+  167,
+  168,
+  169,
+  170,
+  171,
+  172,
+  173,
+  178,
+  179,
+  184,
+  185,
+  196,
+  197,
+  198,
+  199,
+  200,
+  201,
+  202,
+  203,
+  204,
+  205,
+  206,
+  207,
+  208,
+  209,
+  214,
+  215,
+  220,
+  221
+];
+var LoggerService = class LoggerService2 {
+  bufferSize = 1e3;
+  buffer = [];
+  ctx;
+  _snMessage = 0;
+  _snExporter = 0;
+  exporters = /* @__PURE__ */ new Map();
+  constructor(ctx) {
+    const tracker = {
+      property: "ctx",
+      noShadow: true
+    };
+    const self = createCallable("logger", joinPrototype(Object.getPrototypeOf(this), Function.prototype), tracker);
+    Object.assign(self, this);
+    self.ctx = ctx;
+    defineProperty(self, symbols.tracker, tracker);
+    self.exporter({
+      colors: 3,
+      export: (message) => {
+        self.buffer.push(message);
+        if (self.buffer.length > self.bufferSize) self.buffer = self.buffer.slice(-self.bufferSize);
+      }
+    });
+    return self;
+  }
+  /**
+  * Register an exporter and dispose it with the current fiber.
+  *
+  * @param exporter — the sink that receives structured log messages.
+  * @returns a disposer that removes the exporter.
+  */
+  exporter(exporter) {
+    return this.ctx.effect(() => {
+      const id = ++this._snExporter;
+      this.exporters.set(id, exporter);
+      return () => this.exporters.delete(id);
+    }, "ctx.logger.exporter()");
+  }
+  _resolveConfig() {
+    let intercept = this.ctx[symbols.intercept];
+    const configs = [];
+    while ("logger" in intercept) {
+      if (Object.hasOwn(intercept, "logger")) configs.unshift(intercept["logger"]);
+      intercept = Object.getPrototypeOf(intercept);
+    }
+    return Object.assign({}, ...configs);
+  }
+  [symbols.invoke](name) {
+    const config = this._resolveConfig();
+    const fiber = (this.ctx[symbols.shadow] ?? this.ctx).fiber;
+    name ??= config.name;
+    name ??= hyphenate(fiber.name);
+    return new Logger({
+      name,
+      level: config.level,
+      meta: { fiber: new WeakRef(fiber) }
+    }, this);
+  }
+  static {
+    for (const type of [
+      "error",
+      "info",
+      "warn",
+      "debug"
+    ]) LoggerService2.prototype[type] = function(...args) {
+      return this()[type](...args);
+    };
+  }
+};
+function enhanceError(error) {
+  const lines = error.stack.split("\n");
+  lines.splice(0, 2, `Error: ${error.message}`);
+  error.stack = lines.join("\n");
+  return error;
+}
+var RESERVED_WORDS = ["prototype", "then"];
+function isSpecialProperty(prop) {
+  return typeof prop === "symbol" || RESERVED_WORDS.includes(prop) || parseInt(prop).toString() === prop || prop.startsWith("_");
+}
+var ReflectService = class {
+  ctx;
+  /** Proxy traps implementing service resolution for every context object. */
+  static handler = {
+    get: (target, prop, ctx) => {
+      if (isSpecialProperty(prop)) return Reflect.get(target, prop, ctx);
+      if (Reflect.has(target, prop)) return getTraceable(ctx, Reflect.get(target, prop, ctx));
+      const error = /* @__PURE__ */ new Error(`cannot get property "${prop}" without inject`);
+      try {
+        const def = target.reflect.props[prop];
+        if (def?.type === "accessor") return def.get.call(ctx, ctx[symbols.receiver], error);
+        if (!ctx.fiber.runtime) return ctx.reflect.get(prop, false);
+        return ctx.events.waterfall("internal/get", ctx, prop, error, () => {
+          const key = target[symbols.isolate][prop];
+          let fiber = (ctx[symbols.shadow] ?? ctx).fiber;
+          while (true) {
+            const impl = fiber.store?.[prop];
+            if (impl) return getTraceable(ctx, impl.value);
+            if (prop in fiber.inject) {
+              error.message = `cannot get required service "${prop}" in inactive context`;
+              throw error;
+            }
+            if (!fiber.runtime) throw error;
+            if (fiber.parent[symbols.isolate][prop] !== key) throw error;
+            fiber = fiber.parent.fiber;
+          }
+        });
+      } catch (e) {
+        throw e === error ? enhanceError(e) : e;
+      }
+    },
+    set: (target, prop, value, ctx) => {
+      if (isSpecialProperty(prop)) return Reflect.set(target, prop, value, ctx);
+      const error = /* @__PURE__ */ new Error(`cannot set property "${prop}" without provide`);
+      const def = target.reflect.props[prop];
+      if (!def) {
+        if (!ctx.fiber.runtime) return Reflect.set(target, prop, value, ctx);
+        throw enhanceError(error);
+      }
+      try {
+        if (def.type === "accessor") {
+          if (!def.set) return false;
+          return def.set.call(ctx, value, ctx[symbols.receiver], error);
+        }
+        return ctx.events.waterfall("internal/set", ctx, prop, value, error, () => {
+          return ctx.reflect.set(prop, value, error);
+        });
+      } catch (e) {
+        throw e === error ? enhanceError(e) : e;
+      }
+    },
+    has: (target, prop) => {
+      if (isSpecialProperty(prop)) return Reflect.has(target, prop);
+      if (Reflect.has(target, prop)) return true;
+      return !!target.reflect.props[prop];
+    }
+  };
+  /** Service implementations, keyed by isolation label. */
+  store = /* @__PURE__ */ Object.create(null);
+  /** Declared context properties (services and accessors), by name. */
+  props = /* @__PURE__ */ Object.create(null);
+  constructor(ctx) {
+    this.ctx = ctx;
+    defineProperty(this, symbols.tracker, {
+      property: "ctx",
+      noShadow: true
+    });
+    this.mixin("reflect", [
+      "get",
+      "set",
+      "provide",
+      "accessor",
+      "mixin"
+    ]);
+    this.mixin("fiber", ["runtime", "effect"]);
+    this.mixin("registry", ["inject", "plugin"]);
+    this.mixin("events", [
+      "on",
+      "once",
+      "parallel",
+      "emit",
+      "serial",
+      "bail",
+      "waterfall"
+    ]);
+  }
+  /**
+  * Read a service from the store without the inject requirement.
+  *
+  * @param name — the service name.
+  * @param strict — when `true`, only return implementations whose providing
+  * fiber is currently active.
+  * @returns the service value, or `undefined` when not (yet) provided.
+  */
+  get(name, strict = true) {
+    return getTraceable(this.ctx, this._getImpl(name, strict)?.value);
+  }
+  _getImpl(name, strict = true) {
+    const key = this.ctx[symbols.isolate][name];
+    const impl = key && this.store[key];
+    if (!impl) return;
+    if (strict && impl.fiber.state !== 2) return;
+    return impl;
+  }
+  /**
+  * Overwrite a provided service's value.
+  *
+  * @param name — the service name.
+  * @param value — the new service value.
+  * @param error — carrier for the caller stack in diagnostics.
+  * @returns `true` on success.
+  * @throws when `name` was never provided, or was provided by another fiber.
+  */
+  set(name, value, error) {
+    const key = this.ctx[symbols.isolate][name];
+    const impl = this.store[key];
+    if (!impl) throw new Error(`cannot set property "${name}" without provide`);
+    if (impl.fiber !== this.ctx.fiber) throw new Error(`cannot set property "${name}" in multiple fibers`);
+    impl.value = value;
+    return true;
+  }
+  /**
+  * Register a service implementation owned by the current fiber.
+  *
+  * See the `ctx.provide()` overload above for the full contract.
+  *
+  * @param name — the service name.
+  * @param value — the service value.
+  * @param check — optional availability predicate for dependents.
+  * @returns a disposer that unregisters the service.
+  */
+  provide(name, value, check) {
+    return this.ctx.fiber.effect(() => {
+      if (!this.props[name]) this.props[name] ??= { type: "service" };
+      else if (this.props[name].type !== "service") throw new Error(`property "${name}" is already declared as ${this.props[name].type}`);
+      this.props[name] = { type: "service" };
+      this.ctx.root[symbols.isolate][name] ??= Symbol(name);
+      const key = this.ctx[symbols.isolate][name];
+      const impl = {
+        name,
+        value,
+        fiber: this.ctx.fiber,
+        check
+      };
+      if (this.store[key]) throw new Error(`service "${name}" has been registered at <${this.store[key].fiber.name}>`);
+      this.store[key] = impl;
+      this.ctx.fiber.store[name] = impl;
+      if (this.ctx.fiber.state === 2) this.notify([name]);
+      return async () => {
+        delete this.store[key];
+        const fibers = this.notify([name]);
+        await Promise.allSettled(fibers.map((fiber) => fiber.await()));
+        delete this.ctx.fiber.store[name];
+      };
+    }, `ctx.provide(${JSON.stringify(name)})`);
+  }
+  /**
+  * Re-evaluate every fiber that requires one of the given services.
+  *
+  * @param names — the service names that changed.
+  * @param filter — restricts notification to matching isolation scopes.
+  * @returns the fibers whose dependency state was refreshed.
+  */
+  notify(names, filter = (ctx, name) => ctx[symbols.isolate][name] === this.ctx[symbols.isolate][name]) {
+    const fibers = [];
+    for (const runtime of this.ctx.registry.values()) for (const fiber of runtime.fibers) {
+      let hasUpdate = false;
+      for (const name of names) {
+        if (!(name in fiber.inject)) continue;
+        if (!filter(fiber.ctx, name)) continue;
+        hasUpdate = true;
+        fiber._checkImpl(name);
+      }
+      if (!hasUpdate) continue;
+      fiber._refresh();
+      fibers.push(fiber);
+    }
+    for (const name of names) {
+      const self = Object.create(this.ctx);
+      self[symbols.filter] = (target) => filter(target, name);
+      this.ctx.events.emit(self, "internal/service", name, this._getImpl(name, false)?.value);
+    }
+    return fibers;
+  }
+  /**
+  * Define a computed context property backed by get/set hooks.
+  *
+  * @param name — the context property name.
+  * @param options — the `get` hook and optional `set` hook.
+  * @returns a disposer that removes the accessor.
+  */
+  accessor(name, options) {
+    return this.ctx.fiber.effect(() => {
+      if (name in this.props) throw new Error(`property "${name}" is already declared as ${this.props[name].type}`);
+      this.props[name] = {
+        type: "accessor",
+        ...options
+      };
+      return () => delete this.props[name];
+    }, `ctx.accessor(${JSON.stringify(name)})`);
+  }
+  /**
+  * Expose selected members of a service directly on `ctx`.
+  *
+  * See the `ctx.mixin()` overload above for the full contract.
+  *
+  * @param source — a context property name or a source object.
+  * @param mixins — keys to forward, or a source-key → ctx-key map.
+  * @returns a disposer that removes all created accessors.
+  */
+  mixin(source, mixins) {
+    const self = this;
+    return this.ctx.fiber.effect(function* () {
+      const entries = Array.isArray(mixins) ? mixins.map((key) => [key, key]) : Object.entries(mixins);
+      const getTarget = (ctx, error) => {
+        return ctx[source];
+      };
+      for (const [key, value] of entries) yield self.accessor(value, {
+        get(receiver, error) {
+          const service = getTarget(this, error);
+          if (isNullable(service)) return service;
+          const mixin = receiver ? withProps(receiver, service) : service;
+          const value2 = Reflect.get(service, key, mixin);
+          if (typeof value2 !== "function") return value2;
+          return value2.bind(mixin ?? service);
+        },
+        set(value2, receiver, error) {
+          const service = getTarget(this, error);
+          const mixin = receiver ? withProps(receiver, service) : service;
+          return Reflect.set(service, key, value2, mixin);
+        }
+      });
+    }, `ctx.mixin(${JSON.stringify(source)})`);
+  }
+  /**
+  * Attach this context's tracing wrapper to a value.
+  *
+  * @param value — the value to wrap.
+  * @returns the traceable wrapper (or the value itself when not applicable).
+  */
+  trace(value) {
+    return getTraceable(this.ctx, value);
+  }
+  /**
+  * Wrap a callback so calls trace `this` and arguments to this context.
+  *
+  * @param callback — the function to wrap.
+  * @returns a proxy delegating to `callback` with traced values.
+  */
+  bind(callback) {
+    return new Proxy(callback, {
+      apply: (target, thisArg, args) => {
+        return Reflect.apply(target, this.trace(thisArg), args.map((arg) => this.trace(arg)));
+      },
+      construct: (target, args, newTarget) => {
+        return Reflect.construct(target, args.map((arg) => this.trace(arg)), newTarget);
+      }
+    });
+  }
+};
+var kValidationError = Symbol.for("ValidationError");
+var ValidationError = class extends TypeError {
+  name = "ValidationError";
+  /**
+  * Build the aggregated message from schema issues.
+  *
+  * @param issues — the standard-schema issues, one message line each.
+  */
+  constructor(issues) {
+    super(`invalid config:
+` + issues.map((issue) => {
+      if (issue.path) return `  - ${issue.message} (at ${issue.path.join(".")})`;
+      else return `  - ${issue.message}`;
+    }).join("\n"));
+  }
+};
+Object.defineProperty(ValidationError.prototype, kValidationError, { value: true });
+function resolveConfig(runtime, config) {
+  if (!runtime.Config) return config;
+  const result = runtime.Config["~standard"].validate(config);
+  if ("then" in result) throw new TypeError("Async config validation is not supported");
+  if (result.issues) throw new ValidationError(result.issues);
+  else return result.value;
+}
+var effectInertia = /* @__PURE__ */ new WeakMap();
+function runDisposable(dispose) {
+  const result = dispose();
+  return effectInertia.get(dispose)?.() ?? result;
+}
+function emitPluginDisposed(context, fiber) {
+  const args = ["internal/plugin", fiber];
+  let callbacks;
+  try {
+    callbacks = context.events.dispatch("emit", args);
+  } catch (error) {
+    context.logger.error(error);
+    return;
+  }
+  for (const callback of callbacks) try {
+    const returned = callback(...args);
+    Promise.resolve(returned).catch((error) => context.logger.error(error));
+  } catch (error) {
+    context.logger.error(error);
+  }
+}
+var CordisError = class CordisError2 extends Error {
+  code;
+  /**
+  * @param code — the stable error code; also the default message.
+  * @param message — optional human-readable override.
+  */
+  constructor(code, message) {
+    super(message ?? CordisError2.Code[code]);
+    this.code = code;
+  }
+};
+(function(CordisError3) {
+  CordisError3.Code = { INACTIVE_EFFECT: "cannot create effect on inactive context" };
+})(CordisError || (CordisError = {}));
+var INACTIVE = "__INACTIVE__";
+var Fiber = class {
+  parent;
+  inject;
+  runtime;
+  /** Unique id within the registry; 0 for the root fiber, `null` once disposed. */
+  uid;
+  /** The context this fiber's plugin runs in (extends the parent context). */
+  ctx;
+  /** The validated plugin config (updated by `update()`). */
+  config;
+  /** The raw plugin config, re-resolved before each activation. */
+  _config;
+  /** Current lifecycle state; transitions emit `internal/status`. */
+  state = 0;
+  /** Dispose this fiber: unload the plugin, then settle once cleanup finished. */
+  dispose;
+  /** Snapshot of required service implementations while loaded; `undefined` otherwise. */
+  store;
+  /** The in-flight load/unload transition, if one is currently running. */
+  inertia;
+  _hooks = /* @__PURE__ */ Object.create(null);
+  _disposables = new DisposableList();
+  context;
+  _error;
+  _runner;
+  _store = /* @__PURE__ */ Object.create(null);
+  /**
+  * Create a fiber. Plugin authors normally obtain fibers from `ctx.plugin()`
+  * rather than constructing them directly.
+  *
+  * @param parent — the context the plugin was loaded from.
+  * @param config — raw config, validated against the runtime's schema.
+  * @param inject — resolved dependency map (service name → intercept config).
+  * @param runtime — the shared plugin runtime, or `null` for the root fiber.
+  * @param getOuterStack — captures the caller stack for effect diagnostics.
+  */
+  constructor(parent, config, inject, runtime, getOuterStack) {
+    this.parent = parent;
+    this.inject = inject;
+    this.runtime = runtime;
+    this._config = config;
+    const collect = (dispose) => {
+      this._disposables.push(dispose);
+    };
+    if (runtime) {
+      this.uid = parent.registry.counter;
+      this.ctx = this.context = parent.extend({ fiber: this });
+      const injectEntries = Object.entries(this.inject);
+      if (injectEntries.length) {
+        this.ctx[Context.intercept] = Object.create(parent[Context.intercept]);
+        for (const [name, config2] of injectEntries) {
+          if (isNullable(config2)) continue;
+          this.ctx[Context.intercept][name] = config2;
+        }
+      }
+      this._runner = {
+        epoch: INACTIVE,
+        getOuterStack,
+        execute: function() {
+          if (isConstructor(runtime.callback)) {
+            const instance = new runtime.callback(this.ctx, this.config);
+            for (const hook of instance?.[symbols.initHooks] ?? []) hook();
+            return instance?.[symbols.init]?.();
+          } else return runtime.callback(this.ctx, this.config);
+        },
+        collect
+      };
+      this.dispose = parent.fiber.effect(() => {
+        const remove = runtime.fibers.push(this);
+        return async () => {
+          this.uid = null;
+          emitPluginDisposed(this.context, this);
+          if (this.ctx.registry.has(runtime.callback)) {
+            remove();
+            if (!runtime.fibers.length) this.ctx.registry.delete(runtime.callback);
+          }
+          this._setEpoch(INACTIVE);
+          if (!this.inertia) this._updateState(() => {
+            this.inertia = this._unload();
+            return 5;
+          });
+          while (this.inertia) await this.inertia;
+        };
+      }, "ctx.plugin()");
+      try {
+        this.context.emit("internal/plugin", this);
+      } catch (error) {
+        Promise.resolve(this.dispose()).catch((reason) => this.ctx.logger.error(reason));
+        throw error;
+      }
+      if (this.uid !== null && parent.fiber.state !== 5) {
+        for (const name of Object.keys(this.inject)) this._checkImpl(name);
+        this._refresh();
+      }
+    } else {
+      this.uid = 0;
+      this.ctx = this.context = parent;
+      this.state = 2;
+      this.store = /* @__PURE__ */ Object.create(null);
+      this._runner = {
+        epoch: "",
+        getOuterStack,
+        execute: () => {
+        },
+        collect
+      };
+      this.dispose = () => this.restart();
+    }
+  }
+  /** The plugin's display name, inherited from the nearest named ancestor, else `'root'`. */
+  get name() {
+    let fiber = this;
+    do {
+      if (fiber.runtime?.name) return fiber.runtime.name;
+      fiber = fiber.parent.fiber;
+    } while (fiber !== fiber.parent.fiber);
+    return "root";
+  }
+  /**
+  * Throw if the fiber has already been disposed.
+  *
+  * @returns nothing when the fiber is still active.
+  * @throws {CordisError} `INACTIVE_EFFECT` when the fiber's uid has been cleared.
+  */
+  assertActive() {
+    if (this.uid !== null) return;
+    throw new CordisError("INACTIVE_EFFECT");
+  }
+  _execute(runner) {
+    const oldEpoch = runner.epoch;
+    return composeError((info) => {
+      const safeCollect = (dispose) => {
+        if (typeof dispose === "function") runner.collect(dispose);
+        else if (!isNullable(dispose)) throw new TypeError("Invalid effect");
+      };
+      const effect = runner.execute.call(this);
+      if (typeof effect === "function") return runner.collect(effect);
+      else if (isNullable(effect)) {
+      } else if (!isObject(effect)) throw new TypeError("Invalid effect");
+      else if ("then" in effect) return effect.then(safeCollect);
+      else if (Symbol.iterator in effect) {
+        info.error = /* @__PURE__ */ new Error();
+        const iter = effect[Symbol.iterator]();
+        while (true) {
+          const result = iter.next();
+          safeCollect(result.value);
+          if (result.done) return;
+        }
+      } else if (Symbol.asyncIterator in effect) {
+        const iter = effect[Symbol.asyncIterator]();
+        return (async () => {
+          await Promise.resolve();
+          info.error = /* @__PURE__ */ new Error();
+          while (true) {
+            if (runner.epoch !== oldEpoch) return;
+            const result = await iter.next();
+            safeCollect(result.value);
+            if (result.done) return;
+          }
+        })();
+      } else throw new TypeError("Invalid effect");
+    }, runner.getOuterStack);
+  }
+  effect(execute, label = "anonymous") {
+    this.assertActive();
+    if (this.state === 5) throw new CordisError("INACTIVE_EFFECT");
+    const disposables = [];
+    let disposing = false;
+    let disposalTask;
+    const dispose = () => {
+      if (disposing) return disposalTask;
+      disposing = true;
+      let task2;
+      for (const disposable of disposables.splice(0).reverse()) if (task2) task2 = task2.then(() => runDisposable(disposable));
+      else {
+        const result = runDisposable(disposable);
+        if (isObject(result) && "then" in result) task2 = result;
+      }
+      return disposalTask = task2;
+    };
+    const meta = {
+      label,
+      children: []
+    };
+    const runner = {
+      execute,
+      epoch: true,
+      collect: (dispose2) => {
+        disposables.push(dispose2);
+        this._disposables.delete(dispose2);
+        if (dispose2[symbols.effect]) meta.children.push(dispose2[symbols.effect]);
+      },
+      getOuterStack: buildOuterStack()
+    };
+    let task;
+    let executing = true;
+    let resolveSetup;
+    let rejectSetup;
+    let setupBarrier;
+    let setupFailed = false;
+    let inFlight;
+    let removeWrapper = () => false;
+    const waitForSetup = () => {
+      setupBarrier ??= new Promise((resolve4, reject) => {
+        resolveSetup = resolve4;
+        rejectSetup = reject;
+      });
+      return setupBarrier;
+    };
+    const disposeAfter = (setup) => {
+      return Promise.resolve(setup).then(() => dispose(), async (reason) => {
+        await dispose();
+        throw reason;
+      });
+    };
+    const finalizeDisposal = (callback) => {
+      let result;
+      try {
+        result = callback();
+      } catch (error) {
+        removeWrapper();
+        throw error;
+      }
+      if (isObject(result) && "then" in result) {
+        const pending = Promise.resolve(result).finally(() => {
+          removeWrapper();
+          if (inFlight === pending) inFlight = void 0;
+        });
+        return inFlight = pending;
+      }
+      removeWrapper();
+      return result;
+    };
+    const wrapper = defineProperty(() => {
+      if (!runner.epoch) return setupFailed ? inFlight : void 0;
+      runner.epoch = false;
+      return finalizeDisposal(() => {
+        if (executing) return disposeAfter(waitForSetup());
+        return task ? disposeAfter(task) : dispose();
+      });
+    }, symbols.effect, meta);
+    effectInertia.set(wrapper, () => inFlight);
+    removeWrapper = this._disposables.push(wrapper);
+    try {
+      task = this._execute(runner);
+    } catch (reason) {
+      executing = false;
+      setupFailed = true;
+      runner.epoch = false;
+      let cleanup;
+      try {
+        cleanup = finalizeDisposal(dispose);
+      } finally {
+        rejectSetup?.(reason);
+      }
+      if (isObject(cleanup) && "then" in cleanup) cleanup.catch((error) => this.ctx.logger.error(error));
+      throw reason;
+    }
+    executing = false;
+    if (setupBarrier) Promise.resolve(task).then(resolveSetup, rejectSetup);
+    task?.catch(() => {
+      if (!runner.epoch) return dispose();
+      return finalizeDisposal(dispose);
+    }).catch((error) => this.ctx.logger.error(error));
+    const disposeAsync = () => {
+      if (!runner.epoch) return;
+      runner.epoch = false;
+      return finalizeDisposal(dispose);
+    };
+    wrapper.then = async (onFulfilled, onRejected) => {
+      return Promise.resolve(task).then(() => disposeAsync).then(onFulfilled, onRejected);
+    };
+    return wrapper;
+  }
+  /**
+  * Return metadata for currently registered effects.
+  *
+  * @returns one {@link EffectMeta} tree per labeled live effect.
+  */
+  getEffects() {
+    return [...this._disposables].map((dispose) => dispose[symbols.effect]).filter(Boolean);
+  }
+  _getState() {
+    if (this.uid === null) return 4;
+    if (this._error) return 3;
+    if (this._runner.epoch !== INACTIVE) return 2;
+    return 0;
+  }
+  _updateState(callback) {
+    const oldState = this.state;
+    this.state = callback() ?? this._getState();
+    if (oldState === this.state) return;
+    this.context.emit("internal/status", this, oldState);
+    if (oldState !== 2 && this.state !== 2) return;
+    for (const key of Reflect.ownKeys(this.ctx.reflect.store)) {
+      const impl = this.ctx.reflect.store[key];
+      if (impl.fiber !== this) continue;
+      this.ctx.reflect.notify([impl.name]);
+    }
+  }
+  _checkImpl(name) {
+    const impl = this.ctx.reflect._getImpl(name, true);
+    if (!impl) return delete this._store[name];
+    try {
+      if (impl.check && !impl.check.call(getTraceable(this.ctx, impl.value))) return delete this._store[name];
+    } catch (error) {
+      impl.fiber.ctx.logger.error(error);
+      return delete this._store[name];
+    }
+    this._store[name] = impl;
+  }
+  _refresh() {
+    let epoch = false;
+    epoch = "";
+    for (const name of Object.keys(this.inject)) {
+      const impl = this._store[name];
+      if (!impl) {
+        epoch = INACTIVE;
+        break;
+      }
+      epoch += ":" + impl.fiber.uid;
+    }
+    this._setEpoch(epoch);
+  }
+  _setEpoch(epoch) {
+    const oldEpoch = this._runner.epoch;
+    if (epoch === oldEpoch) return;
+    this._runner.epoch = epoch;
+    if (this.inertia) return;
+    this._updateState(() => {
+      if (epoch !== INACTIVE && oldEpoch === INACTIVE) {
+        this.inertia = this._reload();
+        return 1;
+      } else {
+        this.inertia = this._unload();
+        return 5;
+      }
+    });
+  }
+  _resolveConfig(config) {
+    config = this.context.waterfall(this, "internal/config", config, () => config);
+    return this.runtime ? resolveConfig(this.runtime, config) : config;
+  }
+  async _reload() {
+    this.store = { ...this._store };
+    const oldEpoch = this._runner.epoch;
+    try {
+      await Promise.resolve();
+      if (this._runner.epoch === oldEpoch) {
+        this.config = this._resolveConfig(this._config);
+        await this._execute(this._runner);
+        this._error = void 0;
+      }
+    } catch (reason) {
+      this.ctx.logger.error(reason);
+      this._error = reason;
+      this._runner.epoch = INACTIVE;
+    }
+    this._updateState(() => {
+      if (this._runner.epoch === oldEpoch) this.inertia = void 0;
+      else {
+        this.inertia = this._unload();
+        return 5;
+      }
+    });
+  }
+  async _unload() {
+    await Promise.all(this._disposables.clear().map(async (dispose) => {
+      try {
+        await composeError(async (info) => {
+          await Promise.resolve();
+          info.error = /* @__PURE__ */ new Error();
+          await runDisposable(dispose);
+        }, this._runner.getOuterStack);
+      } catch (reason) {
+        this.ctx.logger.error(reason);
+      }
+    }));
+    this.store = void 0;
+    this._updateState(() => {
+      if (this._runner.epoch === INACTIVE) this.inertia = void 0;
+      else {
+        this.inertia = this._reload();
+        return 1;
+      }
+    });
+  }
+  /**
+  * Wait for current lifecycle work and rethrow startup errors.
+  *
+  * @returns this fiber, once it has settled into a stable state.
+  * @throws the config-validation or plugin-startup error, if any.
+  */
+  async await() {
+    while (this.inertia) await this.inertia;
+    if (this._error) throw this._error;
+    return this;
+  }
+  /**
+  * Dispose and immediately reload this plugin with its current config.
+  *
+  * @returns a promise resolving once the reload settled.
+  * @throws {CordisError} `INACTIVE_EFFECT` when the fiber is already disposed.
+  */
+  async restart() {
+    this.assertActive();
+    this._setEpoch(INACTIVE);
+    this._refresh();
+    await this.await();
+  }
+  /**
+  * Validate and apply new config, then restart the plugin.
+  *
+  * Runs the `internal/update` waterfall first, so update hooks (and HMR)
+  * can veto or replace the restart.
+  *
+  * @param config — the new raw config; validated before anything restarts.
+  * @param noSave — hint for persistence hooks not to write the change back.
+  * @returns nothing; the restart runs behind the `internal/update` waterfall.
+  * @throws {ValidationError} when the new config fails validation.
+  */
+  update(config, noSave = false) {
+    this.assertActive();
+    this._config = config;
+    if (this.state !== 2) {
+      this._error = void 0;
+      this._setEpoch(INACTIVE);
+      this._refresh();
+      return;
+    }
+    config = this._resolveConfig(config);
+    this.context.waterfall(this, "internal/update", config, noSave, () => {
+      this.config = config;
+      this._error = void 0;
+      return this.restart();
+    });
+  }
+};
+function isApplicable(object) {
+  return object && typeof object === "object" && typeof object.apply === "function";
+}
+function Inject(name, config) {
+  return function(value, decorator) {
+    if (decorator.kind === "class") {
+      if (!Object.hasOwn(value, "inject")) {
+        defineProperty(value, "inject", Object.create(Object.getPrototypeOf(value).inject ?? null));
+        defineProperty(value.inject, symbols.checkProto, true);
+      }
+      value.inject[name] = config;
+    } else if (decorator.kind === "method") {
+      const inject = (value[symbols.metadata] ??= {}).inject ??= /* @__PURE__ */ Object.create(null);
+      inject[name] = config;
+      decorator.addInitializer(function() {
+        const property2 = this[symbols.tracker]?.property;
+        (this[symbols.initHooks] ??= []).push(() => {
+          this.ctx.inject(inject, (ctx) => {
+            return value.call(property2 ? withProps(this, { [property2]: ctx }) : this);
+          });
+        });
+      });
+    } else throw new Error("@Inject() can only be used on class or class methods");
+  };
+}
+(function(Inject2) {
+  function resolve4(inject, result = /* @__PURE__ */ Object.create(null)) {
+    if (!inject) return result;
+    if (Array.isArray(inject)) for (const name of inject) result[name] = null;
+    else if (Reflect.has(inject, symbols.checkProto)) {
+      Object.assign(result, resolve4(Object.getPrototypeOf(inject)));
+      for (const name of Object.keys(inject)) result[name] = inject[name] ?? null;
+    } else for (const name of Object.keys(inject)) result[name] = inject[name] ?? null;
+    return result;
+  }
+  Inject2.resolve = resolve4;
+})(Inject || (Inject = {}));
+var RegistryService = class {
+  ctx;
+  _counter = 0;
+  _internal = /* @__PURE__ */ new Map();
+  constructor(ctx) {
+    this.ctx = ctx;
+    defineProperty(this, symbols.tracker, {
+      property: "ctx",
+      noShadow: true
+    });
+  }
+  /** Allocate the next fiber uid (increments on every read). */
+  get counter() {
+    return ++this._counter;
+  }
+  /** Number of registered plugin runtimes. */
+  get size() {
+    return this._internal.size;
+  }
+  /**
+  * Resolve a supported plugin shape to its executable callback.
+  *
+  * @param plugin — a function, class, or `{ apply }` object plugin.
+  * @returns the callback identifying the plugin, or `undefined` if invalid.
+  */
+  resolve(plugin) {
+    try {
+      if (typeof plugin === "function") return plugin;
+      if (isApplicable(plugin)) return plugin.apply;
+    } catch {
+    }
+  }
+  /**
+  * Look up the runtime record for a plugin.
+  *
+  * @param plugin — any supported plugin shape.
+  * @returns the runtime, or `undefined` when the plugin is not registered.
+  */
+  get(plugin) {
+    const key = this.resolve(plugin);
+    return key && this._internal.get(key);
+  }
+  /**
+  * Check whether a plugin has a registered runtime.
+  *
+  * @param plugin — any supported plugin shape.
+  * @returns `true` when at least one fiber of the plugin exists.
+  */
+  has(plugin) {
+    const key = this.resolve(plugin);
+    return !!key && this._internal.has(key);
+  }
+  /**
+  * Dispose every running fiber for a plugin and remove its runtime record.
+  *
+  * @param plugin — any supported plugin shape.
+  * @returns the removed runtime, or `undefined` when none was registered.
+  */
+  delete(plugin) {
+    const key = this.resolve(plugin);
+    const runtime = key && this._internal.get(key);
+    if (!runtime) return;
+    this._internal.delete(key);
+    for (const fiber of runtime.fibers) fiber.dispose();
+    return runtime;
+  }
+  /** Iterate the registered plugin callbacks. */
+  keys() {
+    return this._internal.keys();
+  }
+  /** Iterate the registered plugin runtimes. */
+  values() {
+    return this._internal.values();
+  }
+  /** Iterate `[callback, runtime]` pairs. */
+  entries() {
+    return this._internal.entries();
+  }
+  /**
+  * Visit every registered runtime.
+  *
+  * @param callback — receives each runtime and its identifying callback.
+  */
+  forEach(callback) {
+    return this._internal.forEach(callback);
+  }
+  /**
+  * Start a callback once the requested dependencies are available.
+  *
+  * @param inject — required services, as an array or a name → config map.
+  * @param callback — plugin body called with `(ctx, config)`.
+  * @returns the fiber; awaiting it settles once loading finished.
+  */
+  inject(inject, callback) {
+    return this.plugin({
+      inject,
+      apply: callback,
+      name: callback.name
+    });
+  }
+  /**
+  * Start a plugin in the current context and return its fiber.
+  *
+  * Creates (or reuses) the plugin's runtime record, then starts a new fiber
+  * under the current context. Throws if `plugin` is not a supported shape or
+  * if the current fiber is already disposed.
+  *
+  * @param plugin — a function, class, or `{ apply }` object plugin.
+  * @param config — the plugin config, validated against its `Config` schema.
+  * @param getOuterStack — captures the caller stack for effect diagnostics.
+  * @returns the fiber; awaiting it settles once loading finished.
+  */
+  plugin(plugin, config, getOuterStack = buildOuterStack()) {
+    const callback = this.resolve(plugin);
+    if (!callback) throw new Error('invalid plugin, expect function or object with an "apply" method, received ' + typeof plugin);
+    this.ctx.fiber.assertActive();
+    let runtime = this._internal.get(callback);
+    if (!runtime) {
+      let name = plugin.name;
+      if (name === "apply") name = void 0;
+      runtime = {
+        name,
+        callback,
+        fibers: new DisposableList(),
+        Config: plugin.Config
+      };
+      this._internal.set(callback, runtime);
+    }
+    const fiber = new Fiber(this.ctx, config, Inject.resolve(plugin.inject), runtime, getOuterStack);
+    const wrapped = Object.create(fiber);
+    wrapped.then = (onFulfilled, onRejected) => {
+      return fiber.await().then(onFulfilled, onRejected);
+    };
+    return wrapped;
+  }
+};
+var Context = class Context2 {
+  /** Symbol key under which a disposer exposes its {@link EffectMeta} diagnostics tree. */
+  static effect = symbols.effect;
+  /** Symbol key for a context's listener filter, consulted on every event dispatch. */
+  static filter = symbols.filter;
+  /** Symbol key of the isolation map (see the `Context[symbols.isolate]` property). */
+  static isolate = symbols.isolate;
+  /** Symbol key of the intercept map (see the `Context[symbols.intercept]` property). */
+  static intercept = symbols.intercept;
+  /**
+  * Returns true for Cordis context proxies and context prototypes.
+  *
+  * Works across realms and across multiple copies of cordis, because the
+  * brand is keyed by a global symbol rather than by `instanceof`.
+  *
+  * @param value — the value to test.
+  * @returns `true` if `value` is a Cordis context, narrowing its type.
+  */
+  static is(value) {
+    return !!value?.[Context2.is];
+  }
+  static {
+    Context2.is[Symbol.toPrimitive] = () => Symbol.for("cordis.is");
+    Context2.prototype[Context2.is] = true;
+  }
+  /** Create the root context and install the built-in services. */
+  constructor() {
+    this[symbols.isolate] = /* @__PURE__ */ Object.create(null);
+    this[symbols.intercept] = /* @__PURE__ */ Object.create(null);
+    const self = new Proxy(this, ReflectService.handler);
+    this.root = self;
+    this.baseUrl = void 0;
+    this.fiber = new Fiber(self, {}, /* @__PURE__ */ Object.create(null), null, () => []);
+    this.reflect = new ReflectService(self);
+    this.registry = new RegistryService(self);
+    this.events = new EventsService(self);
+    this.logger = new LoggerService(self);
+    this.fiber._disposables.clear();
+    return self;
+  }
+  [Symbol.for("nodejs.util.inspect.custom")]() {
+    return `Context <${this.fiber.name}>`;
+  }
+  /**
+  * Create a child context with extra metadata on top of the current scope.
+  *
+  * The child prototypally inherits every property of this context; own
+  * properties of `meta` shadow the inherited ones. The parent is not mutated.
+  *
+  * @param meta — own properties (including symbol keys) to define on the child.
+  * @returns a child context inheriting from this one.
+  */
+  extend(meta = {}) {
+    const shadow = Reflect.getOwnPropertyDescriptor(this, symbols.shadow)?.value;
+    const self = Object.create(getTraceable(this, this));
+    for (const prop of Reflect.ownKeys(meta)) Object.defineProperty(self, prop, Reflect.getOwnPropertyDescriptor(meta, prop));
+    if (!shadow) return self;
+    return Object.assign(Object.create(self), { [symbols.shadow]: shadow });
+  }
+  /**
+  * Create a child context with an independent service scope for `name`.
+  *
+  * Below the returned context, reads and writes of the service `name`
+  * resolve against the new label instead of the parent's, so a different
+  * implementation can be provided without affecting the parent scope.
+  * Passing the same `label` to two `isolate()` calls joins their scopes.
+  *
+  * @param name — the service name to isolate.
+  * @param label — scope label to join; defaults to a fresh unique symbol.
+  * @returns a child context whose `name` service resolves in the new scope.
+  */
+  isolate(name, label) {
+    const shadow = Object.create(this[symbols.isolate]);
+    shadow[name] = label ?? Symbol(name);
+    return this.extend({ [symbols.isolate]: shadow });
+  }
+  intercept(name, config) {
+    const intercept = Object.create(this[symbols.intercept]);
+    intercept[name] = config;
+    return this.extend({ [symbols.intercept]: intercept });
+  }
+};
+var Service = class Service2 {
+  ctx;
+  /** Symbol key of an instance method run after construction (class plugins). */
+  static init = symbols.init;
+  /** Symbol key of the availability predicate passed to `ctx.provide()`. */
+  static check = symbols.check;
+  /** Symbol key of the phantom intercept-config type parameter. */
+  static config = symbols.config;
+  /** Symbol key of the call body making a service callable (e.g. `ctx.logger()`). */
+  static invoke = symbols.invoke;
+  /** Symbol key of the helper deriving an extended service instance. */
+  static extend = symbols.extend;
+  /** Symbol key of the tracker metadata used for context tracing. */
+  static tracker = symbols.tracker;
+  /** Symbol key of the intercept-config resolution helper below. */
+  static resolveConfig = symbols.resolveConfig;
+  /** The service name this instance is registered under. */
+  name;
+  /**
+  * Register this instance as `name` in the current context.
+  *
+  * Calls `ctx.reflect.provide(name, this, this[Service.check])`, so the
+  * service is unregistered automatically when the owning fiber unloads.
+  * Services with a `[Service.invoke]` body return a callable instance.
+  *
+  * @param ctx — the context to register in (stored as `this.ctx`).
+  * @param name — the service name; defaults to the static `provide` field.
+  */
+  constructor(ctx, name) {
+    this.ctx = ctx;
+    name ??= this.constructor["provide"];
+    let self = this;
+    const tracker = {
+      associate: name,
+      property: "ctx"
+    };
+    if (self[symbols.invoke]) self = createCallable(name, joinPrototype(Object.getPrototypeOf(this), Function.prototype), tracker);
+    self.ctx = ctx;
+    self.name = name;
+    defineProperty(self, symbols.tracker, tracker);
+    self.ctx.reflect.provide(name, self, this[symbols.check]);
+    return self;
+  }
+  [symbols.filter](ctx) {
+    return ctx[symbols.isolate][this.name] === this.ctx[symbols.isolate][this.name];
+  }
+  [symbols.extend](props) {
+    let self;
+    if (this[Service2.invoke]) self = createCallable(this.name, this, this[symbols.tracker]);
+    else self = Object.create(this);
+    return Object.assign(self, props);
+  }
+  /**
+  * Merge intercept config from ancestors with optional base and head values.
+  *
+  * Entries added closer to the root apply first; `base` is prepended and
+  * `head` appended. Uses `Config.merge` when the service declares one,
+  * otherwise a shallow `Object.assign`.
+  *
+  * @param base — lowest-precedence config merged before all intercepts.
+  * @param head — highest-precedence config merged after all intercepts.
+  * @returns the merged config.
+  */
+  [symbols.resolveConfig](base, head) {
+    let intercept = this.ctx[Context.intercept];
+    const configs = [];
+    while (this.name in intercept) {
+      if (Object.hasOwn(intercept, this.name)) configs.unshift(intercept[this.name]);
+      intercept = Object.getPrototypeOf(intercept);
+    }
+    if (base) configs.unshift(base);
+    if (head) configs.push(head);
+    if (this["Config"]?.merge) return this["Config"].merge(...configs);
+    else return Object.assign({}, ...configs);
+  }
+  static [Symbol.hasInstance](instance) {
+    if (!instance) return false;
+    let constructor = instance.constructor;
+    while (constructor) {
+      constructor = constructor.prototype?.constructor;
+      if (constructor === this) return true;
+      constructor &&= Object.getPrototypeOf(constructor);
+    }
+    return false;
+  }
+};
+
+// ../node_modules/.pnpm/@deepseek-ai+schemastery@3.18.5/node_modules/@deepseek-ai/schemastery/lib/index.mjs
+var kSchema = Symbol.for("schemastery");
+var kValidationError2 = Symbol.for("ValidationError");
+globalThis.__schemastery_index__ ??= 0;
+globalThis.__schemastery_refs__ = void 0;
+var ValidationError2 = class extends TypeError {
+  options;
+  name = "ValidationError";
+  constructor(message, options) {
+    let prefix = "$";
+    for (const segment of options.path || []) if (typeof segment === "string") prefix += "." + segment;
+    else if (typeof segment === "number") prefix += "[" + segment + "]";
+    else if (typeof segment === "symbol") prefix += `[Symbol(${segment.toString()})]`;
+    if (prefix.startsWith(".")) prefix = prefix.slice(1);
+    super((prefix === "$" ? "" : `${prefix} `) + message);
+    this.options = options;
+  }
+  static is(error) {
+    return !!error?.[kValidationError2];
+  }
+};
+Object.defineProperty(ValidationError2.prototype, kValidationError2, { value: true });
+var Schema = function(options) {
+  const schema = function(data, options2 = {}) {
+    return Schema.resolve(data, schema, options2)[0];
+  };
+  if (options.refs) {
+    const refs = mapValues(options.refs, (options2) => new Schema(options2));
+    const getRef = (uid) => refs[uid];
+    for (const key in refs) {
+      const options2 = refs[key];
+      options2.sKey = getRef(options2.sKey);
+      options2.inner = getRef(options2.inner);
+      options2.list = options2.list && options2.list.map(getRef);
+      options2.dict = options2.dict && mapValues(options2.dict, getRef);
+    }
+    return refs[options.uid];
+  }
+  Object.assign(schema, options);
+  if (typeof schema.callback === "string") try {
+    schema.callback = new Function("return " + schema.callback)();
+  } catch {
+  }
+  Object.defineProperty(schema, "uid", { value: globalThis.__schemastery_index__++ });
+  Object.setPrototypeOf(schema, Schema.prototype);
+  schema.meta ||= {};
+  schema.toString = schema.toString.bind(schema);
+  return schema;
+};
+Schema.prototype = Object.create(Function.prototype);
+Schema.prototype[kSchema] = true;
+Object.defineProperty(Schema.prototype, "~standard", { get() {
+  return {
+    version: 1,
+    vendor: "schemastery",
+    validate: (value) => {
+      try {
+        return { value: Schema.resolve(value, this, {})[0] };
+      } catch (error) {
+        if (ValidationError2.is(error)) return { issues: [{
+          message: error.message,
+          path: error.options.path
+        }] };
+        throw error;
+      }
+    }
+  };
+} });
+Schema.ValidationError = ValidationError2;
+Schema.prototype.toJSON = function toJSON() {
+  if (globalThis.__schemastery_refs__) {
+    globalThis.__schemastery_refs__[this.uid] ??= JSON.parse(JSON.stringify({ ...this }));
+    return this.uid;
+  }
+  globalThis.__schemastery_refs__ = { [this.uid]: { ...this } };
+  globalThis.__schemastery_refs__[this.uid] = JSON.parse(JSON.stringify({ ...this }));
+  const result = {
+    uid: this.uid,
+    refs: globalThis.__schemastery_refs__
+  };
+  globalThis.__schemastery_refs__ = void 0;
+  return result;
+};
+Schema.prototype.set = function set(key, value) {
+  this.dict[key] = value;
+  return this;
+};
+Schema.prototype.push = function push(value) {
+  this.list.push(value);
+  return this;
+};
+function mergeDesc(original, messages) {
+  const result = typeof original === "string" ? { "": original } : { ...original };
+  for (const locale in messages) {
+    const value = messages[locale];
+    if (value?.$description || value?.$desc) result[locale] = value.$description || value.$desc;
+    else if (typeof value === "string") result[locale] = value;
+  }
+  return result;
+}
+function getInner(value) {
+  return value?.$value ?? value?.$inner;
+}
+function extractKeys(data) {
+  return filterKeys(data ?? {}, (key) => !key.startsWith("$"));
+}
+Schema.prototype.i18n = function i18n(messages) {
+  const schema = Schema(this);
+  const desc = mergeDesc(schema.meta.description, messages);
+  if (Object.keys(desc).length) schema.meta.description = desc;
+  if (schema.dict) schema.dict = mapValues(schema.dict, (inner, key) => {
+    return inner.i18n(mapValues(messages, (data) => getInner(data)?.[key] ?? data?.[key]));
+  });
+  if (schema.list) schema.list = schema.list.map((inner, index) => {
+    return inner.i18n(mapValues(messages, (data = {}) => {
+      if (Array.isArray(getInner(data))) return getInner(data)[index];
+      if (Array.isArray(data)) return data[index];
+      return extractKeys(data);
+    }));
+  });
+  if (schema.inner) schema.inner = schema.inner.i18n(mapValues(messages, (data) => {
+    if (getInner(data)) return getInner(data);
+    return extractKeys(data);
+  }));
+  if (schema.sKey) schema.sKey = schema.sKey.i18n(mapValues(messages, (data) => data?.$key));
+  return schema;
+};
+Schema.prototype.extra = function extra(key, value) {
+  const schema = Schema(this);
+  schema.meta = {
+    ...schema.meta,
+    [key]: value
+  };
+  return schema;
+};
+for (const key of [
+  "required",
+  "disabled",
+  "collapse",
+  "hidden",
+  "loose"
+]) Object.assign(Schema.prototype, { [key](value = true) {
+  const schema = Schema(this);
+  schema.meta = {
+    ...schema.meta,
+    [key]: value
+  };
+  return schema;
+} });
+Schema.prototype.deprecated = function deprecated() {
+  const schema = Schema(this);
+  schema.meta.badges ||= [];
+  schema.meta.badges.push({
+    text: "deprecated",
+    type: "danger"
+  });
+  return schema;
+};
+Schema.prototype.experimental = function experimental() {
+  const schema = Schema(this);
+  schema.meta.badges ||= [];
+  schema.meta.badges.push({
+    text: "experimental",
+    type: "warning"
+  });
+  return schema;
+};
+Schema.prototype.pattern = function pattern(regexp) {
+  const schema = Schema(this);
+  const pattern2 = pick(regexp, ["source", "flags"]);
+  schema.meta = {
+    ...schema.meta,
+    pattern: pattern2
+  };
+  return schema;
+};
+Schema.prototype.simplify = function simplify(value) {
+  if (isVolatile(value)) value = value.get();
+  if (deepEqual(value, this.meta.default, this.type === "dict")) return null;
+  if (isNullable(value)) return value;
+  if (this.type === "object" || this.type === "dict") {
+    const result = {};
+    for (const key in value) {
+      const item = (this.type === "object" ? this.dict[key] : this.inner)?.simplify(value[key]);
+      if (this.type === "dict" || !isNullable(item)) result[key] = item;
+    }
+    if (deepEqual(result, this.meta.default, this.type === "dict")) return null;
+    return result;
+  } else if (this.type === "array" || this.type === "tuple") {
+    const result = [];
+    value.forEach((value2, index) => {
+      const schema = this.type === "array" ? this.inner : this.list[index];
+      const item = schema ? schema.simplify(value2) : value2;
+      result.push(item);
+    });
+    return result;
+  } else if (this.type === "intersect") {
+    const result = {};
+    for (const item of this.list) Object.assign(result, item.simplify(value));
+    return result;
+  } else if (this.type === "union") for (const schema of this.list) try {
+    Schema.resolve(value, schema, {});
+    return schema.simplify(value);
+  } catch {
+  }
+  return value;
+};
+Schema.prototype.toString = function toString(inline) {
+  return formatters[this.type]?.(this, inline) ?? `Schema<${this.type}>`;
+};
+Schema.prototype.role = function role(role, extra2) {
+  const schema = Schema(this);
+  schema.meta = {
+    ...schema.meta,
+    role,
+    extra: extra2
+  };
+  return schema;
+};
+for (const key of [
+  "default",
+  "link",
+  "comment",
+  "description",
+  "max",
+  "min",
+  "step"
+]) Object.assign(Schema.prototype, { [key](value) {
+  const schema = Schema(this);
+  schema.meta = {
+    ...schema.meta,
+    [key]: value
+  };
+  return schema;
+} });
+Schema.prototype.volatile = function volatile() {
+  if (this.meta.volatile) throw new TypeError("volatile schema is already wrapped");
+  return this.extra("volatile", true);
+};
+var resolvers = {};
+var checkedVolatile = Symbol("checked-volatile-schema");
+function validateVolatileSchema(schema, path = [], blocked = false, seen = /* @__PURE__ */ new Map()) {
+  const states = seen.get(schema) ?? /* @__PURE__ */ new Set();
+  if (states.has(blocked)) return;
+  states.add(blocked);
+  seen.set(schema, states);
+  if (schema.meta?.volatile && blocked) throw new ValidationError2("volatile fields require a fixed object path without an enclosing volatile field", { path });
+  const nested = blocked || !!schema.meta?.volatile;
+  if (schema.dict) for (const [key, child] of Object.entries(schema.dict)) validateVolatileSchema(child, [...path, key], nested, seen);
+  if (schema.sKey) validateVolatileSchema(schema.sKey, [...path, "<key>"], true, seen);
+  if (schema.inner && (schema.type !== "lazy" || schema.inner[kSchema])) validateVolatileSchema(schema.inner, [...path, "*"], true, seen);
+  if (schema.list) for (let index = 0; index < schema.list.length; index++) validateVolatileSchema(schema.list[index], [...path, String(index)], true, seen);
+}
+Schema.extend = function extend(type, resolve4) {
+  resolvers[type] = resolve4;
+};
+Schema.resolve = function resolve(data, schema, options = {}, strict = false) {
+  if (!schema) return [data];
+  if (!options[checkedVolatile]) {
+    validateVolatileSchema(schema, options.path);
+    options = {
+      ...options,
+      [checkedVolatile]: true
+    };
+  }
+  if (schema.meta?.volatile) {
+    const inner = Schema(schema);
+    inner.meta = {
+      ...schema.meta,
+      volatile: false
+    };
+    const [value, adapted] = Schema.resolve(data, inner, options, strict);
+    try {
+      return [createVolatile(value), adapted];
+    } catch (error) {
+      throw new ValidationError2(error instanceof Error ? error.message : String(error), options);
+    }
+  }
+  if (options.ignore?.(data, schema)) return [data];
+  if (isNullable(data) && schema.type !== "lazy") {
+    if (schema.meta.required) throw new ValidationError2(`missing required value`, options);
+    let current = schema;
+    let fallback = schema.meta.default;
+    while (current?.type === "intersect" && isNullable(fallback)) {
+      current = current.list[0];
+      fallback = current?.meta.default;
+    }
+    if (isNullable(fallback)) return [data];
+    data = clone(fallback);
+  }
+  const callback = resolvers[schema.type];
+  if (!callback) throw new ValidationError2(`unsupported type "${schema.type}"`, options);
+  try {
+    return callback(data, schema, options, strict);
+  } catch (error) {
+    if (!schema.meta.loose) throw error;
+    return [schema.meta.default];
+  }
+};
+Schema.from = function from(source) {
+  if (isNullable(source)) return Schema.any();
+  else if ([
+    "string",
+    "number",
+    "boolean"
+  ].includes(typeof source)) return Schema.const(source).required();
+  else if (source[kSchema]) return source;
+  else if (typeof source === "function") switch (source) {
+    case String:
+      return Schema.string().required();
+    case Number:
+      return Schema.number().required();
+    case Boolean:
+      return Schema.boolean().required();
+    case Function:
+      return Schema.function().required();
+    default:
+      return Schema.is(source).required();
+  }
+  else throw new TypeError(`cannot infer schema from ${source}`);
+};
+Schema.lazy = function lazy(builder) {
+  const toJSON2 = () => {
+    if (!schema.inner[kSchema]) {
+      schema.inner = schema.builder();
+      schema.inner.meta = {
+        ...schema.meta,
+        ...schema.inner.meta
+      };
+    }
+    return schema.inner.toJSON();
+  };
+  const schema = new Schema({
+    type: "lazy",
+    builder,
+    inner: { toJSON: toJSON2 }
+  });
+  return schema;
+};
+Schema.natural = function natural() {
+  return Schema.number().step(1).min(0);
+};
+Schema.percent = function percent() {
+  return Schema.number().step(0.01).min(0).max(1).role("slider");
+};
+Schema.date = function date() {
+  return Schema.union([Schema.is(Date), Schema.transform(Schema.string().role("datetime"), (value, options) => {
+    const date2 = new Date(value);
+    if (isNaN(+date2)) throw new ValidationError2(`invalid date "${value}"`, options);
+    return date2;
+  }, true)]);
+};
+Schema.regExp = function regExp(flag = "") {
+  return Schema.union([Schema.is(RegExp), Schema.transform(Schema.string().role("regexp", { flag }), (value, options) => {
+    try {
+      return new RegExp(value, flag);
+    } catch (e) {
+      throw new ValidationError2(e.message, options);
+    }
+  }, true)]);
+};
+Schema.arrayBuffer = function arrayBuffer(encoding) {
+  return Schema.union([
+    Schema.is(ArrayBuffer),
+    Schema.is(SharedArrayBuffer),
+    Schema.transform(Schema.any(), (value, options) => {
+      if (Binary.isSource(value)) return Binary.fromSource(value);
+      throw new ValidationError2(`expected ArrayBufferSource but got ${value}`, options);
+    }, true),
+    ...encoding ? [Schema.transform(Schema.string(), (value, options) => {
+      try {
+        return encoding === "base64" ? Binary.fromBase64(value) : Binary.fromHex(value);
+      } catch (e) {
+        throw new ValidationError2(e.message, options);
+      }
+    }, true)] : []
+  ]);
+};
+Schema.extend("lazy", (data, schema, options, strict) => {
+  if (!schema.inner[kSchema]) {
+    schema.inner = schema.builder();
+    schema.inner.meta = {
+      ...schema.meta,
+      ...schema.inner.meta
+    };
+    validateVolatileSchema(schema.inner, options.path, true);
+  }
+  return Schema.resolve(data, schema.inner, options, strict);
+});
+Schema.extend("any", (data) => {
+  return [data];
+});
+Schema.extend("never", (data, _, options) => {
+  throw new ValidationError2(`expected nullable but got ${data}`, options);
+});
+Schema.extend("const", (data, { value }, options) => {
+  if (deepEqual(data, value)) return [value];
+  throw new ValidationError2(`expected ${value} but got ${data}`, options);
+});
+function checkWithinRange(data, meta, description, options, skipMin = false) {
+  const { max = Infinity, min = -Infinity } = meta;
+  if (data > max) throw new ValidationError2(`expected ${description} <= ${max} but got ${data}`, options);
+  if (data < min && !skipMin) throw new ValidationError2(`expected ${description} >= ${min} but got ${data}`, options);
+}
+Schema.extend("string", (data, { meta }, options) => {
+  if (typeof data !== "string") throw new ValidationError2(`expected string but got ${data}`, options);
+  if (meta.pattern) {
+    const regexp = new RegExp(meta.pattern.source, meta.pattern.flags);
+    if (!regexp.test(data)) throw new ValidationError2(`expect string to match regexp ${regexp}`, options);
+  }
+  checkWithinRange(data.length, meta, "string length", options);
+  return [data];
+});
+function decimalShift(data, digits) {
+  const str2 = data.toString();
+  if (str2.includes("e")) return data * Math.pow(10, digits);
+  const index = str2.indexOf(".");
+  if (index === -1) return data * Math.pow(10, digits);
+  const frac = str2.slice(index + 1);
+  const integer = str2.slice(0, index);
+  if (frac.length <= digits) return +(integer + frac.padEnd(digits, "0"));
+  return +(integer + frac.slice(0, digits) + "." + frac.slice(digits));
+}
+function isMultipleOf(data, min, step) {
+  step = Math.abs(step);
+  if (!/^\d+\.\d+$/.test(step.toString())) return (data - min) % step === 0;
+  const index = step.toString().indexOf(".");
+  const digits = step.toString().slice(index + 1).length;
+  return Math.abs(decimalShift(data, digits) - decimalShift(min, digits)) % decimalShift(step, digits) === 0;
+}
+Schema.extend("number", (data, { meta }, options) => {
+  if (typeof data !== "number") throw new ValidationError2(`expected number but got ${data}`, options);
+  checkWithinRange(data, meta, "number", options);
+  const { step } = meta;
+  if (step && !isMultipleOf(data, meta.min ?? 0, step)) throw new ValidationError2(`expected number multiple of ${step} but got ${data}`, options);
+  return [data];
+});
+Schema.extend("boolean", (data, _, options) => {
+  if (typeof data === "boolean") return [data];
+  throw new ValidationError2(`expected boolean but got ${data}`, options);
+});
+Schema.extend("bitset", (data, { bits, meta }, options) => {
+  let value = 0, keys = [];
+  if (typeof data === "number") {
+    value = data;
+    for (const key in bits) if (data & bits[key]) keys.push(key);
+  } else if (Array.isArray(data)) {
+    keys = data;
+    for (const key of keys) {
+      if (typeof key !== "string") throw new ValidationError2(`expected string but got ${key}`, options);
+      if (key in bits) value |= bits[key];
+    }
+  } else throw new ValidationError2(`expected number or array but got ${data}`, options);
+  if (value === meta.default) return [value];
+  return [value, keys];
+});
+Schema.extend("function", (data, _, options) => {
+  if (typeof data === "function") return [data];
+  throw new ValidationError2(`expected function but got ${data}`, options);
+});
+Schema.extend("is", (data, { constructor }, options) => {
+  if (typeof constructor === "function") {
+    if (data instanceof constructor) return [data];
+    throw new ValidationError2(`expected ${constructor.name} but got ${data}`, options);
+  } else {
+    if (isNullable(data)) throw new ValidationError2(`expected ${constructor} but got ${data}`, options);
+    let prototype = Object.getPrototypeOf(data);
+    while (prototype) {
+      if (prototype.constructor?.name === constructor) return [data];
+      prototype = Object.getPrototypeOf(prototype);
+    }
+    throw new ValidationError2(`expected ${constructor} but got ${data}`, options);
+  }
+});
+function property(data, key, schema, options) {
+  try {
+    const [value, adapted] = Schema.resolve(data[key], schema, {
+      ...options,
+      path: [...options.path || [], key]
+    });
+    if (adapted !== void 0) data[key] = adapted;
+    return value;
+  } catch (e) {
+    if (!options?.autofix) throw e;
+    delete data[key];
+    return schema.meta.volatile ? createVolatile(schema.meta.default) : schema.meta.default;
+  }
+}
+Schema.extend("array", (data, { inner, meta }, options) => {
+  if (!Array.isArray(data)) throw new ValidationError2(`expected array but got ${data}`, options);
+  checkWithinRange(data.length, meta, "array length", options, !isNullable(inner.meta.default));
+  return [data.map((_, index) => property(data, index, inner, options))];
+});
+Schema.extend("dict", (data, { inner, sKey }, options, strict) => {
+  if (!isPlainObject(data)) throw new ValidationError2(`expected object but got ${data}`, options);
+  const result = {};
+  for (const key in data) {
+    let rKey;
+    try {
+      rKey = Schema.resolve(key, sKey, options)[0];
+    } catch (error) {
+      if (strict) continue;
+      throw error;
+    }
+    result[rKey] = property(data, key, inner, options);
+    data[rKey] = data[key];
+    if (key !== rKey) delete data[key];
+  }
+  return [result];
+});
+Schema.extend("tuple", (data, { list }, options, strict) => {
+  if (!Array.isArray(data)) throw new ValidationError2(`expected array but got ${data}`, options);
+  const result = list.map((inner, index) => property(data, index, inner, options));
+  if (strict) return [result];
+  result.push(...data.slice(list.length));
+  return [result];
+});
+function merge(result, data) {
+  for (const key in data) {
+    if (key in result) continue;
+    result[key] = data[key];
+  }
+}
+Schema.extend("object", (data, { dict }, options, strict) => {
+  if (!isPlainObject(data)) throw new ValidationError2(`expected object but got ${data}`, options);
+  const result = {};
+  for (const key in dict) {
+    const value = property(data, key, dict[key], options);
+    if (!isNullable(value) || key in data) result[key] = value;
+  }
+  if (!strict) merge(result, data);
+  return [result];
+});
+Schema.extend("union", (data, { list, toString: toString2 }, options, strict) => {
+  const messages = [];
+  for (const inner of list) try {
+    return Schema.resolve(data, inner, options, strict);
+  } catch (error) {
+    messages.push(error);
+  }
+  throw new ValidationError2(`expected ${toString2()} but got ${JSON.stringify(data)}`, options);
+});
+Schema.extend("intersect", (data, { list, toString: toString2 }, options, strict) => {
+  if (!list.length) return [data];
+  let result;
+  for (const inner of list) {
+    const value = Schema.resolve(data, inner, options, true)[0];
+    if (isNullable(value)) continue;
+    if (isNullable(result)) result = value;
+    else if (typeof result !== typeof value) throw new ValidationError2(`expected ${toString2()} but got ${JSON.stringify(data)}`, options);
+    else if (typeof value === "object") merge(result ??= {}, value);
+    else if (result !== value) throw new ValidationError2(`expected ${toString2()} but got ${JSON.stringify(data)}`, options);
+  }
+  if (!strict && isPlainObject(data)) merge(result, data);
+  return [result];
+});
+Schema.extend("transform", (data, { inner, callback, preserve }, options) => {
+  const [result, adapted = data] = Schema.resolve(data, inner, options, true);
+  if (preserve) return [callback(result)];
+  else return [callback(result), callback(adapted)];
+});
+var formatters = {};
+function defineMethod(name, keys, format) {
+  formatters[name] = format;
+  Object.assign(Schema, { [name](...args) {
+    const schema = new Schema({ type: name });
+    keys.forEach((key, index) => {
+      switch (key) {
+        case "sKey":
+          schema.sKey = args[index] ?? Schema.string();
+          break;
+        case "inner":
+          schema.inner = Schema.from(args[index]);
+          break;
+        case "list":
+          schema.list = args[index].map(Schema.from);
+          break;
+        case "dict":
+          schema.dict = mapValues(args[index], Schema.from);
+          break;
+        case "bits":
+          schema.bits = {};
+          for (const key2 in args[index]) {
+            if (typeof args[index][key2] !== "number") continue;
+            schema.bits[key2] = args[index][key2];
+          }
+          break;
+        case "callback": {
+          const callback = schema.callback = args[index];
+          callback["toJSON"] ||= () => callback.toString();
+          break;
+        }
+        case "constructor": {
+          const constructor = schema.constructor = args[index];
+          if (typeof constructor === "function") constructor["toJSON"] ||= () => constructor["name"];
+          break;
+        }
+        default:
+          schema[key] = args[index];
+      }
+    });
+    if (name === "object" || name === "dict") schema.meta.default = {};
+    else if (name === "array" || name === "tuple") schema.meta.default = [];
+    else if (name === "bitset") schema.meta.default = 0;
+    return schema;
+  } });
+}
+defineMethod("is", ["constructor"], ({ constructor }) => {
+  if (typeof constructor === "function") return constructor.name;
+  else return constructor;
+});
+defineMethod("any", [], () => "any");
+defineMethod("never", [], () => "never");
+defineMethod("const", ["value"], ({ value }) => typeof value === "string" ? JSON.stringify(value) : value);
+defineMethod("string", [], () => "string");
+defineMethod("number", [], () => "number");
+defineMethod("boolean", [], () => "boolean");
+defineMethod("bitset", ["bits"], () => "bitset");
+defineMethod("function", [], () => "function");
+defineMethod("array", ["inner"], ({ inner }) => `${inner.toString(true)}[]`);
+defineMethod("dict", ["inner", "sKey"], ({ inner, sKey }) => `{ [key: ${sKey.toString()}]: ${inner.toString()} }`);
+defineMethod("tuple", ["list"], ({ list }) => `[${list.map((inner) => inner.toString()).join(", ")}]`);
+defineMethod("object", ["dict"], ({ dict }) => {
+  if (Object.keys(dict).length === 0) return "{}";
+  return `{ ${Object.entries(dict).map(([key, inner]) => {
+    return `${key}${inner.meta.required ? "" : "?"}: ${inner.toString()}`;
+  }).join(", ")} }`;
+});
+defineMethod("union", ["list"], ({ list }, inline) => {
+  const result = list.map(({ toString: format }) => format()).join(" | ");
+  return inline ? `(${result})` : result;
+});
+defineMethod("intersect", ["list"], ({ list }) => {
+  return `${list.map((inner) => inner.toString(true)).join(" & ")}`;
+});
+defineMethod("transform", [
+  "inner",
+  "callback",
+  "preserve"
+], ({ inner }, isInner) => inner.toString(isInner));
+
+// src/shims/dsh-llm.ts
+var HarnessError = class extends Error {
+  code;
+  constructor(message, code, options) {
+    super(message, options);
+    this.name = new.target.name;
+    this.code = code;
+  }
+};
+
+// ../src/host/backlinks/types.ts
+var BacklinksError = class extends HarnessError {
+  retryAfterSeconds;
+  constructor(message, code, retryAfterSeconds = null, options) {
+    super(message, code, options);
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+};
+
+// ../src/host/backlinks/index.ts
+var BacklinksRuntime = class extends Service {
+  static Config = Schema.object({
+    batchSourceProvider: Schema.string(),
+    mailboxProvider: Schema.string()
+  });
+  batchSources = /* @__PURE__ */ new Map();
+  mailboxes = /* @__PURE__ */ new Map();
+  batchSourceId;
+  mailboxId;
+  constructor(ctx, config = {}) {
+    super(ctx, "backlinks");
+    this.batchSourceId = config.batchSourceProvider ?? process.env.DSH_BACKLINKS_BATCH_SOURCE;
+    this.mailboxId = config.mailboxProvider ?? process.env.DSH_BACKLINKS_MAILBOX;
+  }
+  registerBatchSourceProvider(provider) {
+    return this.registerProvider(this.batchSources, provider, "batch source");
+  }
+  registerMailboxProvider(provider) {
+    return this.registerProvider(this.mailboxes, provider, "mailbox");
+  }
+  registerProvider(store, provider, kind) {
+    if (store.has(provider.id)) {
+      throw new BacklinksError(`a ${kind} provider with id "${provider.id}" is already registered`, "BACKLINKS_DUPLICATE_PROVIDER");
+    }
+    const dispose = this.ctx.effect(function* () {
+      store.set(provider.id, provider);
+      yield () => store.delete(provider.id);
+    }, "backlinks.registerProvider()");
+    return () => void dispose();
+  }
+  async listBatches(signal) {
+    return this.resolveBatchSource().listBatches(signal);
+  }
+  async getBatch(batchId, signal) {
+    return this.resolveBatchSource().getBatch(batchId, signal);
+  }
+  async claim(batchId, itemIds, signal) {
+    return this.resolveBatchSource().claim(batchId, itemIds, signal);
+  }
+  async heartbeat(leaseId, signal) {
+    return this.resolveBatchSource().heartbeat(leaseId, signal);
+  }
+  async release(leaseId, signal) {
+    await this.resolveBatchSource().release(leaseId, signal);
+  }
+  async reportItemResult(itemId, result, signal) {
+    return this.resolveBatchSource().reportItemResult(itemId, result, signal);
+  }
+  async addBadge(websiteId, badge, signal) {
+    return this.resolveBatchSource().addBadge(websiteId, badge, signal);
+  }
+  async removeBadge(websiteId, backlinkId, signal) {
+    return this.resolveBatchSource().removeBadge(websiteId, backlinkId, signal);
+  }
+  async tagSource(sourceId, names, signal) {
+    return this.resolveBatchSource().tagSource(sourceId, names, signal);
+  }
+  async createMailbox(options, signal) {
+    return this.resolveMailbox().createMailbox(options, signal);
+  }
+  async pollMail(address, options, signal) {
+    return this.resolveMailbox().pollMail(address, options, signal);
+  }
+  resolveBatchSource() {
+    return resolveProvider({
+      providers: this.batchSources,
+      ...this.batchSourceId !== void 0 ? { configuredId: this.batchSourceId } : {}
+    });
+  }
+  resolveMailbox() {
+    return resolveProvider({
+      providers: this.mailboxes,
+      ...this.mailboxId !== void 0 ? { configuredId: this.mailboxId } : {}
+    });
+  }
+};
+function resolveProvider(selection) {
+  const { configuredId, providers } = selection;
+  if (configuredId !== void 0) {
+    const provider = providers.get(configuredId);
+    if (!provider) {
+      throw new BacklinksError(`configured backlinks provider "${configuredId}" is not registered`, "BACKLINKS_PROVIDER_CONFIGURED_MISSING");
+    }
+    if (!provider.available()) {
+      throw new BacklinksError(`configured backlinks provider "${configuredId}" is registered but unavailable`, "BACKLINKS_PROVIDER_CONFIGURED_UNAVAILABLE");
+    }
+    return provider;
+  }
+  const usable = [...providers.values()].filter((provider) => provider.available());
+  const [single] = usable;
+  if (single === void 0) {
+    throw new BacklinksError("no usable backlinks provider is registered", "BACKLINKS_PROVIDER_UNAVAILABLE");
+  }
+  if (usable.length > 1) {
+    const ids = usable.map((provider) => provider.id).join(", ");
+    throw new BacklinksError(`multiple usable backlinks providers are registered (${ids}); configure one explicitly`, "BACKLINKS_PROVIDER_AMBIGUOUS");
+  }
+  return single;
+}
+
+// ../src/shared/backlinks-types.ts
+function findOpeningTagEnd(html, startAfterTagName) {
+  let quote = null;
+  for (let i = startAfterTagName; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") return i;
+  }
+  return -1;
+}
+function rewriteAnchorOpeningTag(rawTag) {
+  const prefix = rawTag.slice(0, 2);
+  const innerEnd = rawTag.length - 1;
+  const keptChunks = [];
+  let trailingClose = ">";
+  let k = 2;
+  while (k < innerEnd) {
+    const wsStart = k;
+    while (k < innerEnd && /\s/u.test(rawTag[k])) k += 1;
+    if (k >= innerEnd) break;
+    if (rawTag[k] === "/" && k + 1 === innerEnd) {
+      trailingClose = `${rawTag.slice(wsStart, k)}/>`;
+      break;
+    }
+    const nameStart = k;
+    while (k < innerEnd && !/[\s=/>]/u.test(rawTag[k])) k += 1;
+    if (k === nameStart) {
+      keptChunks.push(rawTag.slice(wsStart, k + 1));
+      k += 1;
+      continue;
+    }
+    const attrName = rawTag.slice(nameStart, k);
+    const afterName = k;
+    while (k < innerEnd && /\s/u.test(rawTag[k])) k += 1;
+    if (k < innerEnd && rawTag[k] === "=") {
+      k += 1;
+      while (k < innerEnd && /\s/u.test(rawTag[k])) k += 1;
+      if (k < innerEnd && (rawTag[k] === '"' || rawTag[k] === "'")) {
+        const q = rawTag[k];
+        k += 1;
+        while (k < innerEnd && rawTag[k] !== q) k += 1;
+        if (k < innerEnd && rawTag[k] === q) k += 1;
+      } else {
+        while (k < innerEnd && !/\s/u.test(rawTag[k])) {
+          if (rawTag[k] === "/" && k + 1 === innerEnd) break;
+          k += 1;
+        }
+      }
+    } else {
+      k = afterName;
+    }
+    if (attrName.toLowerCase() !== "rel") {
+      keptChunks.push(rawTag.slice(wsStart, k));
+    }
+  }
+  return `${prefix}${keptChunks.join("")} rel="nofollow"${trailingClose}`;
+}
+function enforceNofollowOnAnchors(html) {
+  let out = "";
+  let i = 0;
+  while (i < html.length) {
+    if (html.startsWith("<!--", i)) {
+      const commentEnd = html.indexOf("-->", i + 4);
+      if (commentEnd === -1) {
+        out += html.slice(i);
+        break;
+      }
+      out += html.slice(i, commentEnd + 3);
+      i = commentEnd + 3;
+      continue;
+    }
+    if (html[i] === "<" && i + 2 < html.length && (html[i + 1] === "a" || html[i + 1] === "A") && /[\s>/]/u.test(html[i + 2])) {
+      const tagEnd = findOpeningTagEnd(html, i + 2);
+      if (tagEnd === -1) {
+        out += html.slice(i);
+        break;
+      }
+      out += rewriteAnchorOpeningTag(html.slice(i, tagEnd + 1));
+      i = tagEnd + 1;
+      continue;
+    }
+    out += html[i];
+    i += 1;
+  }
+  return out;
+}
+
+// ../src/host/supermanager/provider.ts
+var SUPERMANAGER_BATCH_SOURCE_ID = "supermanager";
+function asRecord(value) {
+  return value;
+}
+function str(value) {
+  return typeof value === "string" ? value : "";
+}
+function toNumber(value) {
+  return Number(value);
+}
+function toNullableString(value) {
+  return typeof value === "string" ? value : null;
+}
+function toCounts(value) {
+  const counts = asRecord(value);
+  return {
+    pending: toNumber(counts.pending),
+    executed: toNumber(counts.executed),
+    skipped: toNumber(counts.skipped),
+    failed: toNumber(counts.failed),
+    total: toNumber(counts.total)
+  };
+}
+function profileField(source, field) {
+  const value = source[field];
+  return typeof value === "string" && value.length > 0 ? { [field]: value } : {};
+}
+function toBatchSummary(value) {
+  const row = asRecord(value);
+  return {
+    id: toNumber(row.id),
+    name: str(row.name),
+    websiteId: toNumber(row.websiteId),
+    websiteName: str(row.websiteName),
+    websiteHost: str(row.websiteHost),
+    plannedAt: str(row.plannedAt),
+    counts: toCounts(asRecord(row.counts)),
+    executing: row.executing === true
+  };
+}
+function toItem(value) {
+  const row = asRecord(value);
+  return {
+    id: toNumber(row.id),
+    sourceId: toNumber(row.sourceId),
+    sourceName: str(row.sourceName),
+    sourceUrl: str(row.sourceUrl),
+    sourceHost: str(row.sourceHost),
+    submitUrl: toNullableString(row.submitUrl),
+    sourceNotes: toNullableString(row.sourceNotes),
+    category: toNullableString(row.category),
+    tags: Array.isArray(row.tags) ? row.tags.map(String) : [],
+    paymentType: str(row.paymentType),
+    linkType: str(row.linkType),
+    status: str(row.status),
+    failureMode: toNullableString(row.failureMode),
+    failureReason: toNullableString(row.failureReason),
+    publishedUrl: toNullableString(row.publishedUrl),
+    publishStatus: toNullableString(row.publishStatus),
+    plannedAt: str(row.plannedAt)
+  };
+}
+function toAnchor(value) {
+  const row = asRecord(value);
+  return {
+    id: toNumber(row.id),
+    anchorText: String(row.anchorText),
+    targetUrl: String(row.targetUrl)
+  };
+}
+function toDetail(value) {
+  const website = asRecord(value.website);
+  return {
+    batch: toBatchSummary(value.batch),
+    website: {
+      id: toNumber(website.id),
+      name: String(website.name),
+      siteUrl: String(website.siteUrl),
+      siteHost: String(website.siteHost),
+      ...profileField(website, "shortDescription"),
+      ...profileField(website, "longDescription"),
+      ...profileField(website, "logoUrl"),
+      ...profileField(website, "screenshotUrl"),
+      ...profileField(website, "keyFeatures"),
+      ...profileField(website, "pricingType")
+    },
+    anchors: Array.isArray(value.anchors) ? value.anchors.map(toAnchor) : [],
+    items: Array.isArray(value.items) ? value.items.map(toItem) : []
+  };
+}
+function httpError(path, response, bodyText) {
+  const retryAfter = Number(response.headers.get("retry-after") ?? "");
+  const retryAfterSeconds = Number.isSafeInteger(retryAfter) && retryAfter > 0 ? retryAfter : null;
+  const detail = bodyText.slice(0, 300);
+  switch (response.status) {
+    case 400:
+      return new BacklinksError(`supermanager rejected ${path}: ${detail}`, "BACKLINKS_INVALID_REQUEST", null);
+    case 401:
+    case 403:
+      return new BacklinksError(`supermanager denied ${path} (${response.status}): ${detail}`, "BACKLINKS_UNAUTHORIZED");
+    case 404:
+      return new BacklinksError(`supermanager has no resource for ${path}: ${detail}`, "BACKLINKS_NOT_FOUND");
+    case 409:
+      return new BacklinksError(`supermanager conflict on ${path}: ${detail}`, "BACKLINKS_CONFLICT", retryAfterSeconds);
+    default:
+      return new BacklinksError(`supermanager ${path} failed (HTTP ${response.status}): ${detail}`, "BACKLINKS_API_ERROR");
+  }
+}
+var SupermanagerBatchSource = class {
+  constructor(resolveConfig2) {
+    this.resolveConfig = resolveConfig2;
+  }
+  id = SUPERMANAGER_BATCH_SOURCE_ID;
+  available() {
+    const { baseUrl, token } = this.resolveConfig();
+    return baseUrl.length > 0 && token.length > 0;
+  }
+  async listBatches(signal) {
+    const body = await this.requestJson("/api/agent/batches", { method: "GET" }, signal);
+    const batches = asRecord(body).batches;
+    return Array.isArray(batches) ? batches.map(toBatchSummary) : [];
+  }
+  async getBatch(batchId, signal) {
+    const body = await this.requestJson(`/api/agent/batches/${batchId}`, { method: "GET" }, signal);
+    return toDetail(asRecord(body));
+  }
+  async claim(batchId, itemIds, signal) {
+    const payload = itemIds === void 0 ? {} : { itemIds: [...itemIds] };
+    const body = await this.requestJson(`/api/agent/batches/${batchId}/claim`, { method: "POST", payload }, signal);
+    const record = asRecord(body);
+    return {
+      leaseId: toNumber(record.leaseId),
+      leaseExpiresAt: str(record.leaseExpiresAt),
+      items: Array.isArray(record.items) ? record.items.map(toItem) : []
+    };
+  }
+  async heartbeat(leaseId, signal) {
+    const body = await this.requestJson(`/api/agent/leases/${leaseId}/heartbeat`, { method: "POST" }, signal);
+    const record = asRecord(body);
+    return {
+      leaseId: toNumber(record.leaseId),
+      leaseExpiresAt: str(record.leaseExpiresAt)
+    };
+  }
+  async release(leaseId, signal) {
+    await this.requestJson(`/api/agent/leases/${leaseId}/release`, { method: "POST" }, signal);
+  }
+  async reportItemResult(itemId, result, signal) {
+    const body = await this.requestJson(`/api/agent/items/${itemId}/result`, {
+      method: "POST",
+      payload: this.resultPayload(result)
+    }, signal);
+    const record = asRecord(body);
+    return {
+      itemStatus: str(record.itemStatus),
+      publishRecordId: record.publishRecordId === void 0 || record.publishRecordId === null ? null : toNumber(record.publishRecordId)
+    };
+  }
+  async addBadge(websiteId, badge, signal) {
+    const body = await this.requestJson(`/api/agent/websites/${websiteId}/footer-backlinks`, {
+      method: "POST",
+      payload: {
+        name: badge.name,
+        html: enforceNofollowOnAnchors(badge.html),
+        ...badge.isActive === void 0 ? {} : { isActive: badge.isActive }
+      }
+    }, signal);
+    const record = asRecord(body);
+    return {
+      backlinkId: toNumber(record.backlinkId),
+      callbackTriggered: record.callbackTriggered === true
+    };
+  }
+  async removeBadge(websiteId, backlinkId, signal) {
+    const body = await this.requestJson(
+      `/api/agent/websites/${websiteId}/footer-backlinks/${backlinkId}`,
+      { method: "DELETE" },
+      signal
+    );
+    const record = asRecord(body);
+    return {
+      backlinkId: toNumber(record.backlinkId),
+      deleted: record.deleted !== false,
+      callbackTriggered: record.callbackTriggered === true
+    };
+  }
+  async tagSource(sourceId, names, signal) {
+    const body = await this.requestJson(`/api/agent/sources/${sourceId}/tags`, {
+      method: "POST",
+      payload: { tags: [...names] }
+    }, signal);
+    const record = asRecord(body);
+    const attached = Array.isArray(record.attached) ? record.attached.map((entry) => {
+      const row = asRecord(entry);
+      return {
+        id: toNumber(row.id),
+        name: str(row.name),
+        created: row.created === true
+      };
+    }) : [];
+    return { sourceId: toNumber(record.sourceId), attached };
+  }
+  resultPayload(result) {
+    switch (result.status) {
+      case "live":
+        return {
+          status: "live",
+          publicUrl: result.publicUrl,
+          anchorText: result.anchorText,
+          targetUrl: result.targetUrl,
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+        };
+      case "submitted":
+        return {
+          status: "submitted",
+          ...result.publicUrl === void 0 ? {} : { publicUrl: result.publicUrl },
+          anchorText: result.anchorText,
+          targetUrl: result.targetUrl,
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+        };
+      case "failed":
+        return {
+          status: "failed",
+          failureMode: result.failureMode,
+          failureReason: result.failureReason,
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+        };
+      case "skipped":
+        return { status: "skipped", skipReason: result.skipReason };
+    }
+  }
+  async requestJson(path, init, signal) {
+    if (signal?.aborted) throw new BacklinksError("request aborted", "BACKLINKS_ABORTED");
+    const { baseUrl, token, requestTimeoutMs } = this.resolveConfig();
+    const cleanBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => {
+      timeout.abort();
+    }, requestTimeoutMs);
+    const onOuterAbort = () => {
+      timeout.abort();
+    };
+    signal?.addEventListener("abort", onOuterAbort, { once: true });
+    try {
+      let response;
+      try {
+        response = await fetch(`${cleanBase}${path}`, {
+          method: init.method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            ...init.payload === void 0 ? {} : { "content-type": "application/json" }
+          },
+          ...init.payload === void 0 ? {} : { body: JSON.stringify(init.payload) },
+          signal: timeout.signal
+        });
+      } catch (error) {
+        if (signal?.aborted) throw new BacklinksError("request aborted", "BACKLINKS_ABORTED");
+        if (timeout.signal.aborted) {
+          throw new BacklinksError(`supermanager ${path} timed out after ${requestTimeoutMs}ms`, "BACKLINKS_TIMEOUT");
+        }
+        throw new BacklinksError(
+          `supermanager ${path} transport failure: ${String(error instanceof Error ? error.message : error)}`,
+          "BACKLINKS_TRANSPORT",
+          null,
+          { cause: error }
+        );
+      }
+      const bodyText = await response.text();
+      if (!response.ok) throw httpError(path, response, bodyText);
+      return JSON.parse(bodyText);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onOuterAbort);
+    }
+  }
+};
+
+// src/config-store.ts
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve as resolve2 } from "node:path";
+var DEFAULT_SUPERMANAGER_BASE_URL = "http://127.0.0.1:3000";
+var DEFAULT_CLOUDMAIL_BASE_URL = "https://mail.screwdom.org/api";
+var DEFAULT_REQUEST_TIMEOUT_MS = 3e4;
+var DEFAULT_BROWSER_TIMEOUT_MS = 8e3;
+var DEFAULT_PRESETS = {
+  scope: "pending",
+  mode: "smart",
+  dock: "keep",
+  workerModel: "inherit",
+  badgeMode: "verify_only"
+};
+function normalizePresets(raw) {
+  return {
+    scope: raw?.scope === "all_unfinished" ? "all_unfinished" : DEFAULT_PRESETS.scope,
+    mode: raw?.mode === "all" ? "all" : DEFAULT_PRESETS.mode,
+    dock: raw?.dock === "close" ? "close" : DEFAULT_PRESETS.dock,
+    workerModel: raw?.workerModel === "flash" || raw?.workerModel === "pro" || raw?.workerModel === "flash_lite" ? raw.workerModel : DEFAULT_PRESETS.workerModel,
+    badgeMode: raw?.badgeMode === "keep" ? "keep" : DEFAULT_PRESETS.badgeMode
+  };
+}
+function parseDotEnvText(raw) {
+  const out = {};
+  for (const line of raw.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const normalized = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+    const eq = normalized.indexOf("=");
+    if (eq <= 0) continue;
+    const key = normalized.slice(0, eq).trim();
+    let val = normalized.slice(eq + 1).trim();
+    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2 || val.startsWith("'") && val.endsWith("'") && val.length >= 2) {
+      val = val.slice(1, -1);
+    }
+    if (key.length > 0 && val.length > 0) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+var ConfigStore = class {
+  dataDir;
+  settingsFile;
+  env;
+  homeDir;
+  constructor(options) {
+    this.dataDir = resolve2(options.dataDir);
+    this.settingsFile = join(this.dataDir, "settings.json");
+    this.env = options.env ?? process.env;
+    this.homeDir = options.homeDir ?? homedir();
+  }
+  readPersisted() {
+    if (!existsSync(this.settingsFile)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(this.settingsFile, "utf8"));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+      return parsed;
+    } catch {
+      return {};
+    }
+  }
+  readDshDotEnv() {
+    const dshHome = this.env.DSH_HOME?.trim() || join(this.homeDir, ".dsh");
+    const dotEnvFile = join(dshHome, ".env");
+    if (!existsSync(dotEnvFile)) return {};
+    try {
+      return parseDotEnvText(readFileSync(dotEnvFile, "utf8"));
+    } catch {
+      return {};
+    }
+  }
+  pickValue(pluginVal, envKey, dotEnv, fallback) {
+    if (typeof pluginVal === "string" && pluginVal.trim().length > 0) {
+      return { value: pluginVal.trim(), source: "plugin" };
+    }
+    const envVal = this.env[envKey]?.trim();
+    if (envVal && envVal.length > 0) {
+      return { value: envVal, source: "env" };
+    }
+    const dotVal = dotEnv[envKey]?.trim();
+    if (dotVal && dotVal.length > 0) {
+      return { value: dotVal, source: "dsh-dotenv" };
+    }
+    if (fallback !== void 0) {
+      return { value: fallback, source: "default" };
+    }
+    return { value: "", source: "unset" };
+  }
+  resolveBrowserDir(persisted, dotEnv) {
+    if (typeof persisted.browserProfileDir === "string" && persisted.browserProfileDir.trim().length > 0) {
+      return { userDataDir: resolve2(persisted.browserProfileDir.trim()), source: "plugin" };
+    }
+    const fromEnv = this.env.ANTIGRAVITY_BACKLINK_BROWSER_PROFILE?.trim() || this.env.DSH_BACKLINK_BROWSER_PROFILE?.trim();
+    if (fromEnv && fromEnv.length > 0) {
+      return { userDataDir: resolve2(fromEnv), source: "env" };
+    }
+    const fromDotEnv = dotEnv.DSH_BACKLINK_BROWSER_PROFILE?.trim();
+    if (fromDotEnv && fromDotEnv.length > 0) {
+      return { userDataDir: resolve2(fromDotEnv), source: "dsh-dotenv" };
+    }
+    const dshHome = this.env.DSH_HOME?.trim() || join(this.homeDir, ".dsh");
+    const existingDshProfile = join(dshHome, "backlink-browser-profile");
+    if (existsSync(existingDshProfile)) {
+      return { userDataDir: existingDshProfile, source: "default" };
+    }
+    return { userDataDir: join(this.dataDir, "backlink-browser-profile"), source: "default" };
+  }
+  resolveSupermanagerConfig() {
+    const persisted = this.readPersisted();
+    const dotEnv = this.readDshDotEnv();
+    const baseUrl = this.pickValue(
+      persisted.supermanagerBaseUrl,
+      "SUPERMANAGER_BASE_URL",
+      dotEnv,
+      DEFAULT_SUPERMANAGER_BASE_URL
+    ).value;
+    const token = this.pickValue(
+      persisted.supermanagerToken,
+      "SUPERMANAGER_TOKEN",
+      dotEnv
+    ).value;
+    return {
+      baseUrl,
+      token,
+      requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS
+    };
+  }
+  resolveCloudMailConfig() {
+    const persisted = this.readPersisted();
+    const dotEnv = this.readDshDotEnv();
+    const baseUrl = this.pickValue(
+      persisted.cloudMailBaseUrl,
+      "CLOUDMAIL_BASE_URL",
+      dotEnv,
+      DEFAULT_CLOUDMAIL_BASE_URL
+    ).value;
+    const token = this.pickValue(
+      persisted.cloudMailToken,
+      "CLOUDMAIL_TOKEN",
+      dotEnv
+    ).value;
+    return {
+      baseUrl,
+      token,
+      requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS
+    };
+  }
+  resolvePlaywrightConfig() {
+    const persisted = this.readPersisted();
+    const dotEnv = this.readDshDotEnv();
+    const { userDataDir } = this.resolveBrowserDir(persisted, dotEnv);
+    const screenshotDir = join(this.dataDir, "cache", "backlink-browser", "screenshots");
+    return {
+      userDataDir,
+      screenshotDir,
+      headless: this.env.ANTIGRAVITY_BACKLINK_HEADLESS === "1",
+      channel: this.env.ANTIGRAVITY_BACKLINK_BROWSER_CHANNEL?.trim() || "chrome",
+      defaultTimeoutMs: DEFAULT_BROWSER_TIMEOUT_MS,
+      windowPosition: "-32000,-32000",
+      ignoreDefaultArgs: ["--enable-automation"],
+      launchArgs: ["--disable-blink-features=AutomationControlled"]
+    };
+  }
+  getPublicSummary() {
+    const persisted = this.readPersisted();
+    const dotEnv = this.readDshDotEnv();
+    const smBase = this.pickValue(
+      persisted.supermanagerBaseUrl,
+      "SUPERMANAGER_BASE_URL",
+      dotEnv,
+      DEFAULT_SUPERMANAGER_BASE_URL
+    );
+    const smToken = this.pickValue(persisted.supermanagerToken, "SUPERMANAGER_TOKEN", dotEnv);
+    const cmBase = this.pickValue(
+      persisted.cloudMailBaseUrl,
+      "CLOUDMAIL_BASE_URL",
+      dotEnv,
+      DEFAULT_CLOUDMAIL_BASE_URL
+    );
+    const cmToken = this.pickValue(persisted.cloudMailToken, "CLOUDMAIL_TOKEN", dotEnv);
+    const browserDir = this.resolveBrowserDir(persisted, dotEnv);
+    const screenshotDir = join(this.dataDir, "cache", "backlink-browser", "screenshots");
+    return {
+      dataDir: this.dataDir,
+      settingsFile: this.settingsFile,
+      presets: normalizePresets(persisted.presets),
+      supermanager: {
+        baseUrl: smBase.value,
+        baseUrlSource: smBase.source,
+        tokenConfigured: smToken.value.length > 0,
+        tokenSource: smToken.source,
+        ready: smBase.value.length > 0 && smToken.value.length > 0
+      },
+      cloudMail: {
+        baseUrl: cmBase.value,
+        baseUrlSource: cmBase.source,
+        tokenConfigured: cmToken.value.length > 0,
+        tokenSource: cmToken.source,
+        ready: cmBase.value.length > 0 && cmToken.value.length > 0
+      },
+      browser: {
+        userDataDir: browserDir.userDataDir,
+        source: browserDir.source,
+        profileExists: existsSync(browserDir.userDataDir),
+        screenshotDir
+      }
+    };
+  }
+  saveSettings(update) {
+    const current = { ...this.readPersisted() };
+    const applyField = (key, incoming) => {
+      if (incoming === void 0) return;
+      if (incoming === null || incoming.trim().length === 0) {
+        delete current[key];
+      } else {
+        current[key] = incoming.trim();
+      }
+    };
+    applyField("supermanagerBaseUrl", update.supermanagerBaseUrl);
+    applyField("supermanagerToken", update.supermanagerToken);
+    applyField("cloudMailBaseUrl", update.cloudMailBaseUrl);
+    applyField("cloudMailToken", update.cloudMailToken);
+    applyField("browserProfileDir", update.browserProfileDir);
+    if (update.presets !== void 0) {
+      current.presets = normalizePresets({
+        ...current.presets,
+        ...update.presets
+      });
+    }
+    mkdirSync(dirname(this.settingsFile), { recursive: true, mode: 448 });
+    const tmpFile = `${this.settingsFile}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmpFile, `${JSON.stringify(current, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+    try {
+      chmodSync(tmpFile, 384);
+    } catch {
+    }
+    renameSync(tmpFile, this.settingsFile);
+    return this.getPublicSummary();
+  }
+};
+
+// src/shims/dsh-home-paths.ts
+import { existsSync as existsSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
+function resolvePluginDataRoot(env = process.env) {
+  const fromEnv = env.ANTIGRAVITY_BACKLINKS_DATA_DIR?.trim() || env.PLUGIN_DATA?.trim();
+  if (fromEnv && !fromEnv.includes("${")) {
+    return fromEnv;
+  }
+  const underscoreDir = join2(homedir2(), ".gemini", "antigravity", "plugin_data", "dsh-backlinks");
+  const hyphenDir = join2(homedir2(), ".gemini", "antigravity", "plugin-data", "dsh-backlinks");
+  if (existsSync2(hyphenDir) && !existsSync2(underscoreDir)) {
+    return hyphenDir;
+  }
+  return underscoreDir;
+}
+
+// src/sidecar-server.ts
+var currentDir = dirname2(fileURLToPath(import.meta.url));
+function loadSidecarHtml() {
+  const candidates = [
+    process.env.BACKLINKS_CONSOLE_HTML?.trim(),
+    resolve3(currentDir, "../../../dist/console.html"),
+    resolve3(currentDir, "../../dist/console.html"),
+    resolve3(currentDir, "console.html")
+  ].filter((p) => Boolean(p && p.length > 0));
+  for (const file of candidates) {
+    if (existsSync3(file)) {
+      const raw = readFileSync2(file, "utf8");
+      return raw.replace(
+        '<script type="module">',
+        '<script src="/preload.js"></script>\n  <script type="module">'
+      );
+    }
+  }
+  return '<!doctype html><html lang="zh-CN"><body><p>Console HTML not found. Run pnpm --dir antigravity-plugin run build.</p></body></html>';
+}
+var dataDir = resolvePluginDataRoot(process.env);
+var configStore = new ConfigStore({ dataDir });
+var batchSource = new SupermanagerBatchSource(() => configStore.resolveSupermanagerConfig());
+async function collectSidecarDashboard() {
+  const settings = configStore.getPublicSummary();
+  let batches = [];
+  let batchError = null;
+  if (batchSource.available()) {
+    try {
+      const fetched = await batchSource.listBatches();
+      batches = [...fetched].sort((a, b) => b.id - a.id);
+    } catch (error) {
+      batchError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  return {
+    settings,
+    batches,
+    batchError,
+    activeLeases: [],
+    browserRunning: false,
+    refreshedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+var app = new SidecarApp();
+var servePage = () => new Response(loadSidecarHtml(), {
+  contentType: "text/html; charset=utf-8",
+  status: 200
+});
+app.page("/", servePage);
+app.page("/ui.html", servePage);
+app.api("/api/tool", async (body) => {
+  const name = typeof body.name === "string" ? body.name : "";
+  const args = typeof body.arguments === "object" && body.arguments !== null ? body.arguments : {};
+  switch (name) {
+    case "app_get_dashboard": {
+      const dashboard = await collectSidecarDashboard();
+      return { structuredContent: dashboard };
+    }
+    case "app_get_batch_detail": {
+      if (!batchSource.available()) {
+        return { isError: true, error: "\u8BF7\u5148\u5728\u300C\u670D\u52A1\u914D\u7F6E\u300D\u4E2D\u4FDD\u5B58 Supermanager \u5730\u5740\u4E0E Agent Token\u3002" };
+      }
+      const batchId = Number(args.batchId);
+      if (!Number.isSafeInteger(batchId) || batchId <= 0) {
+        return { isError: true, error: "\u65E0\u6548\u7684\u6279\u6B21\u53F7\u3002" };
+      }
+      const detail = await batchSource.getBatch(batchId);
+      return { structuredContent: { detail } };
+    }
+    case "app_save_settings": {
+      const update = {
+        ...args.supermanagerBaseUrl !== void 0 ? { supermanagerBaseUrl: args.supermanagerBaseUrl } : {},
+        ...args.supermanagerToken !== void 0 ? { supermanagerToken: args.supermanagerToken } : {},
+        ...args.cloudMailBaseUrl !== void 0 ? { cloudMailBaseUrl: args.cloudMailBaseUrl } : {},
+        ...args.cloudMailToken !== void 0 ? { cloudMailToken: args.cloudMailToken } : {},
+        ...args.browserProfileDir !== void 0 ? { browserProfileDir: args.browserProfileDir } : {}
+      };
+      configStore.saveSettings(update);
+      const dashboard = await collectSidecarDashboard();
+      return { structuredContent: { ...dashboard, initialTab: "settings" } };
+    }
+    case "app_save_presets": {
+      const settings = configStore.saveSettings({
+        presets: {
+          ...typeof args.scope === "string" ? { scope: args.scope } : {},
+          ...typeof args.mode === "string" ? { mode: args.mode } : {},
+          ...typeof args.dock === "string" ? { dock: args.dock } : {},
+          ...typeof args.workerModel === "string" ? { workerModel: args.workerModel } : {},
+          ...typeof args.badgeMode === "string" ? { badgeMode: args.badgeMode } : {}
+        }
+      });
+      return { structuredContent: { presets: settings.presets } };
+    }
+    case "app_close_browser": {
+      const dashboard = await collectSidecarDashboard();
+      return { structuredContent: dashboard };
+    }
+    default:
+      return { isError: true, error: `Unknown sidecar API tool: ${name}` };
+  }
+}, "POST");
+app.api("/api/start-conversation", async (body) => {
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  if (!message) {
+    return { isError: true, error: "\u53D1\u5E03\u6307\u4EE4\u4E0D\u80FD\u4E3A\u7A7A\u3002" };
+  }
+  const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : app.config.projectId;
+  const rawModel = typeof body.model === "string" ? body.model.trim() : "";
+  if (rawModel === "flash" || rawModel === "pro" || rawModel === "flash_lite") {
+    const result = app.startConversation(message, {
+      model: rawModel,
+      ...projectId ? { projectId } : {}
+    });
+    return { ok: true, result };
+  }
+  try {
+    const env = { ...process.env };
+    if (projectId) env.ANTIGRAVITY_PROJECT_ID = projectId;
+    const exe = process.env.ANTIGRAVITY_AGENTAPI_EXE?.trim();
+    const file = exe || "agentapi";
+    const args = exe ? ["agentapi", "new-conversation", "--", message] : ["new-conversation", "--", message];
+    const out = execFileSync(file, args, { encoding: "utf8", env });
+    const parsed = out.trim() ? JSON.parse(out) : {};
+    return { ok: true, result: parsed };
+  } catch {
+    const result = app.startConversation(message, {
+      ...projectId ? { projectId } : {}
+    });
+    return { ok: true, result };
+  }
+}, "POST");
+void app.run();

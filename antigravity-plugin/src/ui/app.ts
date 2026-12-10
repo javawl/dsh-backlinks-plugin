@@ -4,9 +4,54 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps'
 import type { BacklinkBatchDetail, BacklinkBatchSummary } from '../../../src/shared/backlinks-types.ts'
-import type { ConfigSource, PublicSettingsSummary } from '../config-store.ts'
+import type {
+  ConfigSource,
+  PublicSettingsSummary,
+  PublishBadgeModePreset,
+  PublishDockPreset,
+  PublishModePreset,
+  PublishPresets,
+  PublishScopePreset,
+  WorkerModelPreset,
+} from '../config-store.ts'
 import type { TrackedLeaseSnapshot } from '../lease-keeper.ts'
 import type { DashboardPayload } from '../mcp-server.ts'
+
+interface AntigravitySidecarBridge {
+  readonly conversationId: string | null
+  fetch(url: string, options?: RequestInit): Promise<Response>
+  agent: {
+    sendMessage(message: string, convId?: string): Promise<Record<string, unknown>>
+    startConversation(message: string, title?: string): Promise<Record<string, unknown>>
+    getConversationMetadata(conversationId: string): Promise<Record<string, unknown>>
+  }
+  ui?: {
+    toggleConversation?(conversationId: string, options?: Record<string, unknown>): void
+    setTabTitle?(title: string | null): void
+  }
+}
+
+declare global {
+  interface Window {
+    sidecar?: AntigravitySidecarBridge
+  }
+}
+
+interface ToolRpcResult {
+  readonly isError?: boolean
+  readonly error?: string
+  readonly content?: ReadonlyArray<{ type: string; text?: string }>
+  readonly structuredContent?: Record<string, unknown>
+}
+
+interface HostAdapter {
+  readonly mode: 'sidecar' | 'mcp-app'
+  canSendCurrent(): boolean
+  canStartNew(): boolean
+  callTool(name: string, args: Record<string, unknown>): Promise<ToolRpcResult>
+  sendToCurrent(promptText: string): Promise<{ ok: boolean; error?: string }>
+  startNew(promptText: string, model: WorkerModelPreset): Promise<{ ok: boolean; conversationId?: string; error?: string }>
+}
 
 interface UiState {
   activeTab: 'batches' | 'settings'
@@ -18,7 +63,8 @@ interface UiState {
   loadingDetails: Record<number, boolean>
   selectedIds: Set<number>
   settingsDirty: boolean
-  canMessage: boolean
+  presetsHydrated: boolean
+  presets: PublishPresets
 }
 
 const state: UiState = {
@@ -31,13 +77,199 @@ const state: UiState = {
   loadingDetails: {},
   selectedIds: new Set<number>(),
   settingsDirty: false,
-  canMessage: false,
+  presetsHydrated: false,
+  presets: {
+    scope: 'pending',
+    mode: 'smart',
+    dock: 'keep',
+    workerModel: 'inherit',
+    badgeMode: 'verify_only',
+  },
 }
+
+let hostAdapter: HostAdapter | null = null
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
   if (!el) throw new Error(`Missing DOM element #${id}`)
   return el as T
+}
+
+function detectDarkColor(rawColor: string | undefined): boolean | null {
+  if (!rawColor) return null
+  const c = rawColor.trim()
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c)
+  if (hex) {
+    const h = hex[1]!
+    const r = h.length === 3 ? parseInt(h[0]! + h[0]!, 16) : parseInt(h.slice(0, 2), 16)
+    const g = h.length === 3 ? parseInt(h[1]! + h[1]!, 16) : parseInt(h.slice(2, 4), 16)
+    const b = h.length === 3 ? parseInt(h[2]! + h[2]!, 16) : parseInt(h.slice(4, 6), 16)
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(c)
+  if (rgb) {
+    const r = Number(rgb[1])
+    const g = Number(rgb[2])
+    const b = Number(rgb[3])
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+  }
+  return null
+}
+
+function extractCreatedConversationId(payload: unknown): string | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined
+  const rec = payload as Record<string, unknown>
+  if (typeof rec.conversationId === 'string' && rec.conversationId) return rec.conversationId
+  if (typeof rec.conversation_id === 'string' && rec.conversation_id) return rec.conversation_id
+  if (typeof rec.id === 'string' && rec.id) return rec.id
+  const conv = rec.conversation as Record<string, unknown> | undefined
+  if (typeof conv?.id === 'string' && conv.id) return conv.id
+  const resp = rec.response as Record<string, unknown> | undefined
+  if (resp) return extractCreatedConversationId(resp)
+  const res = rec.result as Record<string, unknown> | undefined
+  if (res) return extractCreatedConversationId(res)
+  return undefined
+}
+
+function createSidecarAdapter(sidecar: AntigravitySidecarBridge): HostAdapter {
+  let cachedProjectId: string | null = null
+
+  const resolveProjectId = async (): Promise<string> => {
+    if (cachedProjectId !== null) return cachedProjectId
+    if (!sidecar.conversationId) return ''
+    try {
+      const data = await sidecar.agent.getConversationMetadata(sidecar.conversationId)
+      const resp = (data?.response ?? data) as Record<string, unknown> | undefined
+      const metaWrap = (resp?.conversationMetadata ?? resp?.conversation_metadata ?? resp) as
+        | Record<string, unknown>
+        | undefined
+      const meta = (metaWrap?.metadata ?? metaWrap) as Record<string, unknown> | undefined
+      const pid = (meta?.projectId ?? meta?.project_id) as string | undefined
+      if (typeof pid === 'string' && pid.trim().length > 0) {
+        cachedProjectId = pid.trim()
+        return cachedProjectId
+      }
+    } catch {
+      // Ignore metadata resolution errors
+    }
+    return ''
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.data?.type === 'theme-change') {
+      const vars = event.data?.payload?.cssVariables as Record<string, string> | undefined
+      const isDark = detectDarkColor(vars?.['--background'])
+      if (isDark !== null) {
+        document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
+      }
+    }
+  })
+
+  return {
+    mode: 'sidecar',
+    canSendCurrent: () => Boolean(sidecar.conversationId),
+    canStartNew: () => true,
+    async callTool(name, args) {
+      const resp = await sidecar.fetch('/api/tool', {
+        method: 'POST',
+        body: JSON.stringify({ name, arguments: args }),
+      })
+      const json = (await resp.json()) as ToolRpcResult
+      if (!resp.ok) {
+        return { isError: true, error: json.error ?? `HTTP ${resp.status}` }
+      }
+      return json
+    },
+    async sendToCurrent(promptText) {
+      if (!sidecar.conversationId) {
+        return { ok: false, error: '当前面板未关联活动对话，请使用「新建会话发布」。' }
+      }
+      const res = await sidecar.agent.sendMessage(promptText, sidecar.conversationId)
+      if (res && typeof res.error === 'string' && res.error) {
+        return { ok: false, error: res.error }
+      }
+      return { ok: true }
+    },
+    async startNew(promptText, model) {
+      const projectId = await resolveProjectId()
+      const resp = await sidecar.fetch('/api/start-conversation', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: promptText,
+          model,
+          ...(projectId ? { projectId } : {}),
+        }),
+      })
+      const json = (await resp.json()) as { isError?: boolean; error?: string; result?: Record<string, unknown> }
+      if (!resp.ok || json.isError) {
+        return { ok: false, error: json.error ?? `HTTP ${resp.status}` }
+      }
+      if (json.result && typeof json.result.error === 'string' && json.result.error) {
+        return { ok: false, error: json.result.error }
+      }
+      const createdId = extractCreatedConversationId(json.result)
+      if (createdId) {
+        sidecar.ui?.toggleConversation?.(createdId)
+      }
+      return { ok: true, ...(createdId ? { conversationId: createdId } : {}) }
+    },
+  }
+}
+
+async function createMcpAppAdapter(): Promise<HostAdapter> {
+  const app = new App({ name: 'Backlinks Batch Console', version: '1.0.0' }, {})
+
+  app.ontoolinput = ({ arguments: args }) => {
+    if (args && typeof args.tab === 'string' && (args.tab === 'batches' || args.tab === 'settings')) {
+      setTab(args.tab)
+    }
+  }
+
+  app.ontoolresult = (result) => {
+    if (!result.isError && result.structuredContent) {
+      applyPayload(result.structuredContent as unknown as DashboardPayload)
+    }
+  }
+
+  app.onhostcontextchanged = (ctx) => {
+    if (ctx.theme) applyDocumentTheme(ctx.theme)
+    if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
+  }
+
+  await app.connect()
+  const ctx = app.getHostContext()
+  if (ctx?.theme) applyDocumentTheme(ctx.theme)
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
+  const canMsg = Boolean(app.getHostCapabilities()?.message)
+
+  return {
+    mode: 'mcp-app',
+    canSendCurrent: () => canMsg,
+    canStartNew: () => canMsg,
+    async callTool(name, args) {
+      const res = await app.callServerTool({ name, arguments: args })
+      return res as unknown as ToolRpcResult
+    },
+    async sendToCurrent(promptText) {
+      const res = await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: promptText }],
+      })
+      return res.isError ? { ok: false, error: '宿主拒绝了消息发送请求。' } : { ok: true }
+    },
+    async startNew(promptText) {
+      const res = await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: promptText }],
+        _meta: { 'com.google.antigravity/message': { target: 'new' } },
+      } as never)
+      if (res.isError) return { ok: false, error: '宿主拒绝了新建会话请求。' }
+      const meta = (res._meta as Record<string, unknown> | undefined)?.['com.google.antigravity/message'] as
+        | { conversationId?: string }
+        | undefined
+      return { ok: true, ...(meta?.conversationId ? { conversationId: meta.conversationId } : {}) }
+    },
+  }
 }
 
 function sourceLabel(source: ConfigSource, configured: boolean): string {
@@ -56,24 +288,47 @@ function sourceLabel(source: ConfigSource, configured: boolean): string {
   }
 }
 
-function buildPublishPrompt(batchIds: readonly number[]): string {
-  const sorted = [...new Set(batchIds)].sort((a, b) => b - a)
-  if (sorted.length === 0) return '/backlink-publish'
-  return `/backlink-publish ${sorted.join(' ')}`
-    + (sorted.length > 1 ? '\n请按以上批次号顺序依次发布，仅处理这些批次。' : '')
+export function buildConfirmedPublishPrompt(
+  batchIds: readonly number[],
+  presets: PublishPresets,
+): string {
+  const sorted = [...new Set(batchIds)].filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => b - a)
+  const scopeText = presets.scope === 'all_unfinished' ? '全部未完成条目' : '仅待发布与可重试条目'
+  const modeText = presets.mode === 'all' ? '全部尝试' : '智能匹配'
+  const dockText = presets.dock === 'close' ? '结束即关浏览器' : '保留停靠页'
+  const badgeModeText = presets.badgeMode === 'keep' ? '认证并添加反链' : '只认证不添加'
+  const modelText = presets.workerModel
+
+  const lines = [
+    sorted.length > 0 ? `/backlink-publish ${sorted.join(' ')}` : '/backlink-publish',
+    `[控制台已确认参数] 范围=${scopeText} | 执行模式=${modeText} | 停靠模式=${dockText} | 反链认证=${badgeModeText} | 子代理模型=${modelText}`,
+    sorted.length > 1
+      ? '请按以上批次号倒序依次处理，直接按控制台已确认参数认领租约并开始执行（无需再调用 ask_question 弹卡询问）。'
+      : '请直接按控制台已确认参数认领租约并开始执行（无需再调用 ask_question 弹卡询问）。',
+  ]
+  return lines.join('\n')
+}
+
+function readToolError(res: ToolRpcResult, fallback: string): string {
+  if (typeof res.error === 'string' && res.error) return res.error
+  const textBlock = res.content?.find(c => c.type === 'text' && typeof c.text === 'string')
+  return textBlock?.text || fallback
 }
 
 function showBanner(message: string, tone: 'info' | 'success' | 'error' = 'info'): void {
   const banner = byId<HTMLDivElement>('live-status')
+  const textEl = byId<HTMLSpanElement>('live-status-text')
   banner.dataset.tone = tone
-  banner.textContent = message
+  textEl.textContent = message
   banner.hidden = false
+  window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function clearBanner(): void {
   const banner = byId<HTMLDivElement>('live-status')
+  const textEl = byId<HTMLSpanElement>('live-status-text')
   banner.hidden = true
-  banner.textContent = ''
+  textEl.textContent = ''
 }
 
 function setTab(tab: 'batches' | 'settings'): void {
@@ -89,7 +344,21 @@ function setTab(tab: 'batches' | 'settings'): void {
   panelSettings.hidden = tab !== 'settings'
 }
 
+function syncPresetControls(): void {
+  byId<HTMLSelectElement>('preset-scope').value = state.presets.scope
+  byId<HTMLSelectElement>('preset-mode').value = state.presets.mode
+  byId<HTMLSelectElement>('preset-dock').value = state.presets.dock
+  byId<HTMLSelectElement>('preset-model').value = state.presets.workerModel
+  byId<HTMLSelectElement>('preset-badge-mode').value = state.presets.badgeMode
+}
+
 function hydrateSettingsInputs(settings: PublicSettingsSummary): void {
+  if (!state.presetsHydrated && settings.presets) {
+    state.presets = { ...settings.presets }
+    state.presetsHydrated = true
+    syncPresetControls()
+  }
+
   const smBase = byId<HTMLInputElement>('sm-base-url')
   const smToken = byId<HTMLInputElement>('sm-token')
   const smBadge = byId<HTMLSpanElement>('sm-token-badge')
@@ -149,6 +418,47 @@ function createChip(text: string, extraClass?: string): HTMLSpanElement {
   return span
 }
 
+async function copyTextSafe(text: string, selectTarget?: HTMLTextAreaElement): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Sandboxed iframe fallback
+  }
+  try {
+    const el = selectTarget ?? (() => {
+      const temp = document.createElement('textarea')
+      temp.value = text
+      temp.style.position = 'fixed'
+      temp.style.opacity = '0'
+      document.body.appendChild(temp)
+      return temp
+    })()
+    el.focus()
+    el.select()
+    const copied = document.execCommand('copy')
+    if (!selectTarget) el.remove()
+    return copied
+  } catch {
+    return false
+  }
+}
+
+function openFallbackDialog(commandText: string): void {
+  const dialog = byId<HTMLDialogElement>('fallback-dialog')
+  const box = byId<HTMLTextAreaElement>('fallback-command-box')
+  const copyBtn = byId<HTMLButtonElement>('btn-copy-fallback')
+  box.value = commandText
+  copyBtn.textContent = '复制指令'
+  if (!dialog.open) {
+    dialog.showModal()
+  }
+  box.focus()
+  box.select()
+}
+
 function renderBatches(
   batches: readonly BacklinkBatchSummary[],
   onToggleSelect: (batchId: number, checked: boolean) => void,
@@ -158,6 +468,9 @@ function renderBatches(
   const container = byId<HTMLDivElement>('batch-list')
   container.setAttribute('aria-busy', String(state.loading))
   container.replaceChildren()
+
+  const canCurrent = hostAdapter?.canSendCurrent() ?? false
+  const canNew = hostAdapter?.canStartNew() ?? false
 
   const needle = state.query.trim().toLowerCase()
   const filtered = needle === ''
@@ -294,12 +607,12 @@ function renderBatches(
     const actions = document.createElement('div')
     actions.className = 'batch-actions'
 
-    if (state.canMessage) {
+    if (canCurrent) {
       const btnCurrent = document.createElement('button')
       btnCurrent.type = 'button'
       btnCurrent.className = 'btn btn-secondary btn-sm'
       btnCurrent.disabled = state.busyAction
-      btnCurrent.textContent = '在当前会话发布'
+      btnCurrent.textContent = '发到当前会话'
       btnCurrent.addEventListener('click', () => {
         onDispatch([batch.id], 'current')
       })
@@ -310,7 +623,7 @@ function renderBatches(
     btnNew.type = 'button'
     btnNew.className = 'btn btn-primary btn-sm'
     btnNew.disabled = state.busyAction
-    btnNew.textContent = state.canMessage ? '新建会话发布' : '立即发布批次'
+    btnNew.textContent = canNew ? '新建会话发布' : '生成发布指令'
     btnNew.addEventListener('click', () => {
       onDispatch([batch.id], 'new')
     })
@@ -321,8 +634,6 @@ function renderBatches(
   }
 }
 
-const app = new App({ name: 'Backlinks Batch Console', version: '1.0.0' }, {})
-
 function applyPayload(payload: DashboardPayload): void {
   state.dashboard = payload
   state.loading = false
@@ -331,7 +642,6 @@ function applyPayload(payload: DashboardPayload): void {
     setTab(payload.initialTab)
   }
 
-  // Prune selections for batches no longer present
   const validIds = new Set(payload.batches.map(b => b.id))
   for (const id of [...state.selectedIds]) {
     if (!validIds.has(id)) state.selectedIds.delete(id)
@@ -343,6 +653,7 @@ function applyPayload(payload: DashboardPayload): void {
 function renderAll(): void {
   const dashboard = state.dashboard
   const subtitle = byId<HTMLSpanElement>('header-subtitle')
+  const surfacePill = byId<HTMLSpanElement>('surface-pill')
   const countBadge = byId<HTMLSpanElement>('badge-batch-count')
   const configDot = byId<HTMLSpanElement>('badge-config-state')
   const closeBrowserBtn = byId<HTMLButtonElement>('btn-close-browser')
@@ -351,6 +662,20 @@ function renderAll(): void {
   const selectionSummary = byId<HTMLSpanElement>('selection-summary')
   const btnSelectedCurrent = byId<HTMLButtonElement>('btn-publish-selected-current')
   const btnSelectedNew = byId<HTMLButtonElement>('btn-publish-selected-new')
+
+  const canCurrent = hostAdapter?.canSendCurrent() ?? false
+  const canNew = hostAdapter?.canStartNew() ?? false
+
+  surfacePill.dataset.connected = String(canCurrent || canNew)
+  if (hostAdapter?.mode === 'sidecar') {
+    surfacePill.textContent = canCurrent
+      ? '常驻面板 · 已绑定会话'
+      : '常驻面板 · 支持新建会话'
+  } else {
+    surfacePill.textContent = canCurrent
+      ? '已绑定会话 · 一键直发'
+      : '只读看板'
+  }
 
   if (!dashboard) {
     subtitle.textContent = '正在同步状态…'
@@ -378,8 +703,8 @@ function renderAll(): void {
   if (selectedCount > 0) {
     const sorted = [...state.selectedIds].sort((a, b) => b - a)
     selectionSummary.textContent = `已选 ${selectedCount} 个批次（#${sorted.join(', #')}）`
-    btnSelectedCurrent.hidden = !state.canMessage
-    btnSelectedNew.textContent = state.canMessage ? '新建会话发布选中' : '一键发布选中'
+    btnSelectedCurrent.hidden = !canCurrent
+    btnSelectedNew.textContent = canNew ? '新建会话发布选中' : '生成选中发布指令'
   }
 
   renderBatches(
@@ -399,14 +724,11 @@ function renderAll(): void {
 }
 
 async function refreshDashboard(): Promise<void> {
+  if (!hostAdapter) return
   try {
-    const res = await app.callServerTool({
-      name: 'app_get_dashboard',
-      arguments: {},
-    })
+    const res = await hostAdapter.callTool('app_get_dashboard', {})
     if (res.isError) {
-      const errText = res.content?.find(c => c.type === 'text')
-      showBanner(errText && 'text' in errText ? errText.text : '刷新失败', 'error')
+      showBanner(readToolError(res, '刷新失败'), 'error')
       return
     }
     if (res.structuredContent) {
@@ -417,7 +739,19 @@ async function refreshDashboard(): Promise<void> {
   }
 }
 
+async function persistPresets(next: PublishPresets): Promise<void> {
+  state.presets = next
+  state.presetsHydrated = true
+  if (!hostAdapter) return
+  try {
+    await hostAdapter.callTool('app_save_presets', { ...next })
+  } catch {
+    // Non-fatal
+  }
+}
+
 async function toggleBatchDetail(batchId: number): Promise<void> {
+  if (!hostAdapter) return
   if (state.details[batchId] !== undefined) {
     delete state.details[batchId]
     renderAll()
@@ -426,18 +760,14 @@ async function toggleBatchDetail(batchId: number): Promise<void> {
   state.loadingDetails[batchId] = true
   renderAll()
   try {
-    const res = await app.callServerTool({
-      name: 'app_get_batch_detail',
-      arguments: { batchId },
-    })
+    const res = await hostAdapter.callTool('app_get_batch_detail', { batchId })
     if (!res.isError && res.structuredContent) {
       const payload = res.structuredContent as { detail?: BacklinkBatchDetail }
       if (payload.detail) {
         state.details[batchId] = payload.detail
       }
     } else {
-      const errText = res.content?.find(c => c.type === 'text')
-      showBanner(errText && 'text' in errText ? errText.text : '获取批次详情失败', 'error')
+      showBanner(readToolError(res, '获取批次详情失败'), 'error')
     }
   } catch (error) {
     showBanner(`获取详情失败：${error instanceof Error ? error.message : String(error)}`, 'error')
@@ -447,92 +777,77 @@ async function toggleBatchDetail(batchId: number): Promise<void> {
   }
 }
 
-async function sendPromptToHost(promptText: string, target: 'new' | 'current'): Promise<void> {
-  if (state.canMessage) {
-    const params = target === 'new'
-      ? {
-          role: 'user' as const,
-          content: [{ type: 'text' as const, text: promptText }],
-          _meta: { 'com.google.antigravity/message': { target: 'new' } },
-        }
-      : {
-          role: 'user' as const,
-          content: [{ type: 'text' as const, text: promptText }],
-        }
-    const res = await app.sendMessage(params as never)
-    if (res.isError) {
-      showBanner('宿主拒绝了发送请求，请切换到会话窗口重试。', 'error')
-      return
+async function sendPromptToHost(promptText: string, target: 'new' | 'current'): Promise<boolean> {
+  if (!hostAdapter) return false
+  const firstLine = promptText.split('\n')[0] ?? promptText
+
+  if (target === 'current') {
+    if (!hostAdapter.canSendCurrent()) {
+      openFallbackDialog(promptText)
+      return false
+    }
+    const res = await hostAdapter.sendToCurrent(promptText)
+    if (!res.ok) {
+      showBanner(res.error ?? '发送到当前对话失败。', 'error')
+      return false
     }
     showBanner(
-      target === 'new'
-        ? `已在新会话发起：${promptText.split('\n')[0]}`
-        : `已发送到当前会话：${promptText.split('\n')[0]}`,
+      `已发送到当前对话并开始执行：${firstLine}（跑站模型: ${state.presets.workerModel}）`,
       'success',
     )
-    return
+    return true
   }
 
-  // Global view fallback
-  try {
-    await navigator.clipboard?.writeText(promptText)
-  } catch {
-    // Clipboard may be blocked in strict iframe origins
+  if (!hostAdapter.canStartNew()) {
+    openFallbackDialog(promptText)
+    return false
   }
-  showBanner(`全局视图无绑定会话，已为您生成指令（可直接在新对话粘贴）：${promptText.split('\n')[0]}`, 'info')
+  const res = await hostAdapter.startNew(promptText, state.presets.workerModel)
+  if (!res.ok) {
+    showBanner(res.error ?? '新建会话失败。', 'error')
+    return false
+  }
+  const convNote = res.conversationId ? `（会话 ID: ${res.conversationId.slice(0, 8)}…）` : ''
+  showBanner(
+    `已新建会话并自动开跑：${firstLine} ${convNote}（模型档位: ${state.presets.workerModel}）`,
+    'success',
+  )
+  return true
 }
 
 async function dispatchBatches(batchIds: readonly number[], target: 'new' | 'current'): Promise<void> {
   if (state.busyAction || batchIds.length === 0) return
   const sorted = [...new Set(batchIds)].sort((a, b) => b - a)
-  const promptText = buildPublishPrompt(sorted)
+  const promptText = buildConfirmedPublishPrompt(sorted, state.presets)
 
   state.busyAction = true
   renderAll()
   try {
-    if (state.canMessage) {
-      await sendPromptToHost(promptText, target)
+    const sent = await sendPromptToHost(promptText, target)
+    if (sent) {
       for (const id of sorted) state.selectedIds.delete(id)
-      return
-    }
-
-    const res = await app.callServerTool({
-      name: 'app_start_conversation',
-      arguments: { batchIds: sorted },
-    })
-    const payload = (res.structuredContent ?? {}) as {
-      started?: boolean
-      conversationId?: string | null
-      commandText?: string
-    }
-    if (payload.started) {
-      for (const id of sorted) state.selectedIds.delete(id)
-      showBanner(
-        `已创建专属发布会话${payload.conversationId ? ` (${payload.conversationId})` : ''} 并下发批次 #${sorted.join(', #')}！`,
-        'success',
-      )
-    } else {
-      const cmd = payload.commandText ?? promptText
-      let copied = false
-      try {
-        await navigator.clipboard?.writeText(cmd)
-        copied = true
-      } catch {
-        copied = false
-      }
-      showBanner(
-        copied
-          ? `已复制发布指令「${cmd.split('\n')[0]}」，请新建对话直接粘贴运行（或在对话右侧 + 面板打开本控制台即可一键直发）。`
-          : `请新建对话运行指令：${cmd.split('\n')[0]}（或在对话右侧 + 面板打开本控制台一键直发）。`,
-        'info',
-      )
     }
   } catch (error) {
-    showBanner(`发起批次失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    showBanner(`发送批次指令失败：${error instanceof Error ? error.message : String(error)}`, 'error')
   } finally {
     state.busyAction = false
     renderAll()
   }
+}
+
+function wireLightDismissFallback(dialog: HTMLDialogElement): void {
+  if ('closedBy' in HTMLDialogElement.prototype) return
+  const isOutside = (e: PointerEvent) => {
+    const r = dialog.getBoundingClientRect()
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+  }
+  let pressedOutside = false
+  dialog.addEventListener('pointerdown', (e) => {
+    pressedOutside = isOutside(e)
+  })
+  dialog.addEventListener('pointerup', (e) => {
+    if (pressedOutside && isOutside(e)) dialog.close()
+  })
 }
 
 function wireDomEvents(): void {
@@ -545,15 +860,19 @@ function wireDomEvents(): void {
   byId<HTMLButtonElement>('btn-goto-settings').addEventListener('click', () => {
     setTab('settings')
   })
+  byId<HTMLButtonElement>('btn-dismiss-banner').addEventListener('click', () => {
+    clearBanner()
+  })
   byId<HTMLButtonElement>('btn-refresh').addEventListener('click', () => {
     clearBanner()
     void refreshDashboard()
   })
   byId<HTMLButtonElement>('btn-close-browser').addEventListener('click', async () => {
+    if (!hostAdapter) return
     const btn = byId<HTMLButtonElement>('btn-close-browser')
     btn.disabled = true
     try {
-      const res = await app.callServerTool({ name: 'app_close_browser', arguments: {} })
+      const res = await hostAdapter.callTool('app_close_browser', {})
       if (!res.isError && res.structuredContent) {
         applyPayload(res.structuredContent as unknown as DashboardPayload)
         showBanner('外链持久化 Chrome 浏览器已关闭（登录态仍保存在持久 Profile 中）。', 'success')
@@ -562,6 +881,20 @@ function wireDomEvents(): void {
       btn.disabled = false
     }
   })
+
+  const readPresetsFromDom = (): PublishPresets => ({
+    scope: (byId<HTMLSelectElement>('preset-scope').value as PublishScopePreset) || 'pending',
+    mode: (byId<HTMLSelectElement>('preset-mode').value as PublishModePreset) || 'smart',
+    dock: (byId<HTMLSelectElement>('preset-dock').value as PublishDockPreset) || 'keep',
+    workerModel: (byId<HTMLSelectElement>('preset-model').value as WorkerModelPreset) || 'inherit',
+    badgeMode: (byId<HTMLSelectElement>('preset-badge-mode').value as PublishBadgeModePreset) || 'verify_only',
+  })
+
+  for (const id of ['preset-scope', 'preset-mode', 'preset-dock', 'preset-model', 'preset-badge-mode']) {
+    byId<HTMLSelectElement>(id).addEventListener('change', () => {
+      void persistPresets(readPresetsFromDom())
+    })
+  }
 
   const searchForm = byId<HTMLFormElement>('search-form')
   const searchInput = byId<HTMLInputElement>('batch-search')
@@ -586,7 +919,18 @@ function wireDomEvents(): void {
     void dispatchBatches([...state.selectedIds], 'new')
   })
 
-  // Secret visibility toggles
+  const fallbackDialog = byId<HTMLDialogElement>('fallback-dialog')
+  wireLightDismissFallback(fallbackDialog)
+  fallbackDialog.addEventListener('close', () => {
+    fallbackDialog.returnValue = ''
+  })
+  byId<HTMLButtonElement>('btn-copy-fallback').addEventListener('click', async () => {
+    const box = byId<HTMLTextAreaElement>('fallback-command-box')
+    const btn = byId<HTMLButtonElement>('btn-copy-fallback')
+    const ok = await copyTextSafe(box.value, box)
+    btn.textContent = ok ? '已复制！请粘贴到任意对话' : '已全选，请按 Cmd+C 复制'
+  })
+
   const wireSecretToggle = (btnId: string, inputId: string) => {
     const btn = byId<HTMLButtonElement>(btnId)
     const input = byId<HTMLInputElement>(inputId)
@@ -607,7 +951,7 @@ function wireDomEvents(): void {
 
   settingsForm.addEventListener('submit', async (e) => {
     e.preventDefault()
-    if (!settingsForm.reportValidity()) return
+    if (!hostAdapter || !settingsForm.reportValidity()) return
 
     const saveBtn = byId<HTMLButtonElement>('btn-save-settings')
     saveBtn.disabled = true
@@ -626,13 +970,9 @@ function wireDomEvents(): void {
       if (smToken.length > 0) args.supermanagerToken = smToken
       if (cmToken.length > 0) args.cloudMailToken = cmToken
 
-      const res = await app.callServerTool({
-        name: 'app_save_settings',
-        arguments: args,
-      })
+      const res = await hostAdapter.callTool('app_save_settings', args)
       if (res.isError) {
-        const errText = res.content?.find(c => c.type === 'text')
-        showBanner(errText && 'text' in errText ? errText.text : '保存配置失败', 'error')
+        showBanner(readToolError(res, '保存配置失败'), 'error')
         return
       }
       state.settingsDirty = false
@@ -648,35 +988,18 @@ function wireDomEvents(): void {
   })
 
   byId<HTMLButtonElement>('btn-init-google').addEventListener('click', () => {
-    void sendPromptToHost('/google-session', 'new')
+    const target = hostAdapter?.canSendCurrent() ? 'current' : 'new'
+    void sendPromptToHost('/google-session', target)
   })
-}
-
-// Register MCP App handlers BEFORE connect() so no initial notification is missed
-app.ontoolinput = ({ arguments: args }) => {
-  if (args && typeof args.tab === 'string' && (args.tab === 'batches' || args.tab === 'settings')) {
-    setTab(args.tab)
-  }
-}
-
-app.ontoolresult = (result) => {
-  if (!result.isError && result.structuredContent) {
-    applyPayload(result.structuredContent as unknown as DashboardPayload)
-  }
-}
-
-app.onhostcontextchanged = (ctx) => {
-  if (ctx.theme) applyDocumentTheme(ctx.theme)
-  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
 }
 
 async function boot(): Promise<void> {
   wireDomEvents()
-  await app.connect()
-  const ctx = app.getHostContext()
-  if (ctx?.theme) applyDocumentTheme(ctx.theme)
-  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
-  state.canMessage = Boolean(app.getHostCapabilities()?.message)
+  if (typeof window.sidecar === 'object' && window.sidecar !== null) {
+    hostAdapter = createSidecarAdapter(window.sidecar)
+  } else {
+    hostAdapter = await createMcpAppAdapter()
+  }
   renderAll()
 
   if (state.dashboard === null) {

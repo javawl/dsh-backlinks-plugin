@@ -59,6 +59,7 @@ describe('@javawl/dsh-backlinks-bundle standalone unit checks', () => {
       release: async () => {},
       reportItemResult: async () => ({ itemStatus: 'executed', publishRecordId: 42 }),
       addBadge: async () => ({ backlinkId: 7, callbackTriggered: true }),
+      removeBadge: async (_websiteId, backlinkId) => ({ backlinkId, deleted: true, callbackTriggered: true }),
       tagSource: async (sourceId, names) => ({
         sourceId,
         attached: names.map((name, idx) => ({ id: idx + 1, name, created: true })),
@@ -148,6 +149,7 @@ describe('@javawl/dsh-backlinks-bundle standalone unit checks', () => {
       release: async () => {},
       reportItemResult: async () => ({ itemStatus: 'skipped', publishRecordId: null }),
       addBadge: async () => ({ backlinkId: 1, callbackTriggered: false }),
+      removeBadge: async (_websiteId, backlinkId) => ({ backlinkId, deleted: true, callbackTriggered: false }),
       tagSource: async (sourceId) => ({ sourceId, attached: [] }),
     }))
     await ctx.plugin(mod.default)

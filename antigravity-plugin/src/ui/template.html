@@ -20,7 +20,10 @@
           </svg>
         </span>
         <div class="brand-copy">
-          <h1 class="brand-title">外链批次控制台</h1>
+          <div class="brand-title-row">
+            <h1 class="brand-title">外链批次控制台</h1>
+            <span id="surface-pill" class="surface-pill" data-connected="false">检测会话…</span>
+          </div>
           <span id="header-subtitle" class="brand-sub">连接中…</span>
         </div>
       </div>
@@ -46,12 +49,58 @@
       </button>
     </nav>
 
-    <div id="live-status" class="status-banner" role="status" aria-live="polite" hidden></div>
+    <div id="live-status" class="status-banner" role="status" aria-live="polite" hidden>
+      <span id="live-status-text" class="status-text"></span>
+      <button type="button" id="btn-dismiss-banner" class="banner-close" aria-label="关闭提示">×</button>
+    </div>
 
     <div id="lease-strip" class="lease-strip" hidden></div>
 
     <!-- Panel 1: Batches -->
     <section id="panel-batches" role="tabpanel" aria-labelledby="tab-btn-batches" class="panel">
+      <fieldset class="preset-fieldset">
+        <legend>一键发布参数与子代理模型预设（自动记忆，点发布后免弹卡直跑）</legend>
+        <div class="preset-grid">
+          <div class="preset-item">
+            <label for="preset-scope">发布范围</label>
+            <select id="preset-scope" name="scope">
+              <option value="pending">仅待发布与可重试</option>
+              <option value="all_unfinished">全部未完成条目</option>
+            </select>
+          </div>
+          <div class="preset-item">
+            <label for="preset-mode">执行模式</label>
+            <select id="preset-mode" name="mode">
+              <option value="smart">智能匹配（推荐）</option>
+              <option value="all">全部尝试</option>
+            </select>
+          </div>
+          <div class="preset-item">
+            <label for="preset-dock">停靠模式</label>
+            <select id="preset-dock" name="dock">
+              <option value="keep">保留停靠页</option>
+              <option value="close">结束即关浏览器</option>
+            </select>
+          </div>
+          <div class="preset-item">
+            <label for="preset-model">跑站子代理模型</label>
+            <select id="preset-model" name="workerModel">
+              <option value="inherit">跟随当前对话模型</option>
+              <option value="flash">Flash 高速省额（大批次推荐）</option>
+              <option value="pro">Pro 深度攻坚</option>
+              <option value="flash_lite">Flash Lite 极轻</option>
+            </select>
+          </div>
+          <div class="preset-item">
+            <label for="preset-badge-mode">反链认证</label>
+            <select id="preset-badge-mode" name="badgeMode">
+              <option value="verify_only">只认证不添加（过验即撤）</option>
+              <option value="keep">认证并添加反链</option>
+            </select>
+          </div>
+        </div>
+      </fieldset>
+
       <div class="toolbar">
         <search class="search-box">
           <form id="search-form" action="#batches" method="get">
@@ -60,7 +109,7 @@
               type="search"
               id="batch-search"
               name="q"
-              placeholder="搜索批次号 (#12) 或网站域名…"
+              placeholder="搜索批次号 (#2435) 或网站域名…"
               autocomplete="off"
               autocorrect="off"
               autocapitalize="none"
@@ -74,7 +123,7 @@
           <div class="selection-actions">
             <button type="button" id="btn-clear-selection" class="btn btn-ghost btn-sm">取消选择</button>
             <button type="button" id="btn-publish-selected-current" class="btn btn-secondary btn-sm" hidden>发到当前会话</button>
-            <button type="button" id="btn-publish-selected-new" class="btn btn-primary btn-sm">一键发布选中</button>
+            <button type="button" id="btn-publish-selected-new" class="btn btn-primary btn-sm">新建会话发布选中</button>
           </div>
         </div>
       </div>
@@ -115,7 +164,7 @@
               spellcheck="false"
               aria-describedby="sm-base-url-hint"
             >
-            <span id="sm-base-url-hint" class="field-hint">示例：https://backlinks.example.com 或 http://127.0.0.1:3000</span>
+            <span id="sm-base-url-hint" class="field-hint">示例：https://link.screwdom.org 或 http://127.0.0.1:3000</span>
           </div>
 
           <div class="field">
@@ -214,6 +263,24 @@
       </form>
     </section>
   </div>
+
+  <!-- Native modal dialog fallback when opened outside a conversation context -->
+  <dialog id="fallback-dialog" closedby="any" aria-labelledby="fallback-dialog-title">
+    <h1 id="fallback-dialog-title" class="dialog-title">已生成一键发布指令</h1>
+    <p class="dialog-desc">
+      当前面板未绑定具体项目对话（可能是旧版全局页）。<strong>推荐进入任意项目对话，点击右上角右侧栏 <code>+</code> →「外链批次控制台」</strong>，即可一键直发当前会话或秒建后台新会话！
+    </p>
+    <div class="field">
+      <label for="fallback-command-box">或直接复制下方带预设参数的完整指令到任意对话发送：</label>
+      <textarea id="fallback-command-box" class="dialog-textarea" rows="4" readonly></textarea>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="btn-copy-fallback" class="btn btn-primary" autofocus>复制指令</button>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn btn-secondary">关闭</button>
+      </form>
+    </div>
+  </dialog>
 
   <script type="module">
 // __INLINE_SCRIPT__

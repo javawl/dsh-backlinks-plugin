@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import {
   registerAppResource,
   registerAppTool,
@@ -18,6 +17,7 @@ import { SupermanagerBatchSource } from '../../src/host/supermanager/provider.ts
 import type { BacklinkBatchSummary } from '../../src/shared/backlinks-types.ts'
 import { ConfigStore, type PublicSettingsSummary } from './config-store.ts'
 import { LeaseKeeper, type TrackedLeaseSnapshot } from './lease-keeper.ts'
+import { resolvePluginDataRoot } from './shims/dsh-home-paths.ts'
 import {
   BACKLINKS_ACTIONS,
   BROWSER_ACTIONS,
@@ -79,13 +79,6 @@ function readConsoleHtml(explicitPath?: string, env: NodeJS.ProcessEnv = process
     }
   }
   return '<!doctype html><html lang="zh-CN"><body><p>Console bundle not built yet. Run pnpm --dir antigravity-plugin run build.</p></body></html>'
-}
-
-function buildPublishPrompt(batchIds: readonly number[]): string {
-  const sorted = [...new Set(batchIds)].filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => b - a)
-  if (sorted.length === 0) return '/backlink-publish'
-  return `/backlink-publish ${sorted.join(' ')}`
-    + (sorted.length > 1 ? '\n请按以上批次号顺序依次发布，仅处理这些批次。' : '')
 }
 
 function toolError(error: unknown): CallToolResult {
@@ -219,7 +212,6 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
         'com.google.antigravity/ui': {
           entrypoints: [
             { type: 'aux_pane', title: '外链批次控制台' },
-            { type: 'global', title: '外链批次控制台' },
           ],
         },
       },
@@ -253,7 +245,7 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
     {
       title: 'Backlinks Batch & Mailbox Workflow',
       description:
-        'Run the backlink publish-batch workflow against Supermanager & Cloud-mail: batch_list → batch_get → batch_claim (grants a lease with automatic background 25s heartbeat) → item_result + source_tags → lease_release; mailbox_create + mail_wait receive verification emails; badge_add installs reciprocal footer badges. Never re-submit already published items (publishStatus submitted/live or publishedUrl set), and report unknown submission outcomes as failed + manual_required.',
+        'Run the backlink publish-batch workflow against Supermanager & Cloud-mail: batch_list → batch_get → batch_claim (grants a lease with automatic background 25s heartbeat) → item_result + source_tags → lease_release; mailbox_create + mail_wait receive verification emails; badge_add installs reciprocal footer badges (automatically forcing pure rel="nofollow" on all <a> tags) and badge_remove deletes temporary badges right after verify-only submission. Never re-submit already published items (publishStatus submitted/live or publishedUrl set), and report unknown submission outcomes as failed + manual_required.',
       inputSchema: {
         action: z
           .enum(BACKLINKS_ACTIONS)
@@ -265,7 +257,8 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
           .describe('Optional explicit plan-item subset for batch_claim; omitted claims pending + retryable.'),
         leaseId: z.number().int().positive().optional().describe('Lease id for lease_heartbeat / lease_release.'),
         itemId: z.number().int().positive().optional().describe('Plan item id for item_result.'),
-        websiteId: z.number().int().positive().optional().describe('Website id for badge_add.'),
+        websiteId: z.number().int().positive().optional().describe('Website id for badge_add / badge_remove.'),
+        backlinkId: z.number().int().positive().optional().describe('Footer backlink id for badge_remove (returned by badge_add).'),
         sourceId: z.number().int().positive().optional().describe('Source id (target site) for source_tags; from batch item sourceId.'),
         status: z
           .enum(['live', 'submitted', 'failed', 'skipped'])
@@ -286,7 +279,7 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
           .array(z.string())
           .optional()
           .describe('source_tags: 1-10 tag names to attach to the target site, e.g. ["可复用", "免徽章"].'),
-        html: z.string().optional().describe('Badge HTML for badge_add.'),
+        html: z.string().optional().describe('Badge HTML for badge_add (all <a> tags are automatically forced to pure rel="nofollow").'),
         isActive: z.boolean().optional().describe('Activate the badge immediately (default true).'),
         localPart: z.string().optional().describe('Mailbox local part for mailbox_create.'),
         domain: z.string().optional().describe('Mail domain for mailbox_create (e.g. screwdom.org).'),
@@ -465,11 +458,15 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
   )
 
   mcpServer.registerTool(
-    'app_start_conversation',
+    'app_save_presets',
     {
-      description: 'Start a new Antigravity conversation for selected batch IDs via local ConversationService when available (used from Global view where postMessage sendMessage is unavailable).',
+      description: 'Persist the user\'s preferred publish presets (scope, execution mode, browser dock policy, subagent worker model tier, and reciprocal badge verification mode) across console opens.',
       inputSchema: {
-        batchIds: z.array(z.number().int().positive()).min(1),
+        scope: z.enum(['pending', 'all_unfinished']).optional(),
+        mode: z.enum(['smart', 'all']).optional(),
+        dock: z.enum(['keep', 'close']).optional(),
+        workerModel: z.enum(['inherit', 'flash', 'pro', 'flash_lite']).optional(),
+        badgeMode: z.enum(['verify_only', 'keep']).optional(),
       },
       _meta: {
         ui: { visibility: ['app'] },
@@ -477,55 +474,18 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
     },
     async (args) => {
       try {
-        const sortedIds = [...new Set(args.batchIds)].sort((a, b) => b - a)
-        const commandText = buildPublishPrompt(sortedIds)
-        const lsAddress = env.ANTIGRAVITY_LS_ADDRESS?.trim()
-        const csrfToken = env.ANTIGRAVITY_CSRF_TOKEN?.trim()
-        const projectId = env.ANTIGRAVITY_PROJECT_ID?.trim()
-
-        if (lsAddress && csrfToken) {
-          try {
-            const resp = await fetch(
-              `http://${lsAddress}/product.v1.ConversationService/CreateConversation`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'Connect-Protocol-Version': '1',
-                  'x-antigravity-csrf-token': csrfToken,
-                },
-                body: JSON.stringify({
-                  title: `外链发布 · 批次 #${sortedIds.join(', #')}`,
-                  tags: ['backlink-publish'],
-                  ...(projectId ? { projectId } : {}),
-                  prompt: [{ text: commandText }],
-                }),
-                signal: AbortSignal.timeout(8_000),
-              },
-            )
-            if (resp.ok) {
-              const body = (await resp.json()) as { conversation?: { id?: string } }
-              return {
-                content: [{ type: 'text', text: 'started' }],
-                structuredContent: {
-                  started: true,
-                  conversationId: body.conversation?.id ?? null,
-                  commandText,
-                },
-              }
-            }
-          } catch {
-            // Fall back cleanly to clipboard / prompt instructions
-          }
-        }
-
-        return {
-          content: [{ type: 'text', text: 'fallback' }],
-          structuredContent: {
-            started: false,
-            conversationId: null,
-            commandText,
+        const settings = configStore.saveSettings({
+          presets: {
+            ...(args.scope === undefined ? {} : { scope: args.scope }),
+            ...(args.mode === undefined ? {} : { mode: args.mode }),
+            ...(args.dock === undefined ? {} : { dock: args.dock }),
+            ...(args.workerModel === undefined ? {} : { workerModel: args.workerModel }),
+            ...(args.badgeMode === undefined ? {} : { badgeMode: args.badgeMode }),
           },
+        })
+        return {
+          content: [{ type: 'text', text: 'saved' }],
+          structuredContent: { presets: settings.presets } as unknown as Record<string, unknown>,
         }
       } catch (error) {
         return toolError(error)
@@ -557,11 +517,7 @@ export function resolveDataDirFromArgs(argv: readonly string[], env: NodeJS.Proc
       }
     }
   }
-  const fromEnv = env.ANTIGRAVITY_BACKLINKS_DATA_DIR?.trim() || env.PLUGIN_DATA?.trim()
-  if (fromEnv && !fromEnv.includes('${')) {
-    return resolve(fromEnv)
-  }
-  return join(homedir(), '.gemini', 'antigravity', 'plugin-data', 'dsh-backlinks')
+  return resolve(resolvePluginDataRoot(env))
 }
 
 async function runCli(): Promise<void> {

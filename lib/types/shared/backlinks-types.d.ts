@@ -120,6 +120,17 @@ export interface BacklinkBadgeResult {
     readonly backlinkId: number;
     readonly callbackTriggered: boolean;
 }
+/** Temporary reciprocal badge removal effect. */
+export interface BacklinkBadgeRemoveResult {
+    readonly backlinkId: number;
+    readonly deleted: boolean;
+    readonly callbackTriggered: boolean;
+}
+/**
+ * Forces every `<a ...>` opening tag in reciprocal badge HTML to carry pure `rel="nofollow"`,
+ * stripping/overwriting any existing `rel` attribute (`noopener`, `noreferrer`, `dofollow`, etc.).
+ */
+export declare function enforceNofollowOnAnchors(html: string): string;
 /** One attached source tag resolution outcome. */
 export interface BacklinkTagResult {
     readonly sourceId: number;

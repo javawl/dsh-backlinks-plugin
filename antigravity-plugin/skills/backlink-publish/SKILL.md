@@ -23,18 +23,27 @@ description: >-
 本插件所有业务与外链浏览器操作均通过 **`dsh-backlinks_backlinks`** MCP Server（若 `<mcp_servers>` 中前缀不同，以实际 `<prefix>_backlinks` 为准）调用 `call_mcp_tool`：
 
 - **业务与接码工具**：`ServerName: "dsh-backlinks_backlinks"`, `ToolName: "backlinks"`
-  - 支持 `action`：`batch_list`、`batch_get`、`batch_claim`、`lease_heartbeat`、`lease_release`、`item_result`、`badge_add`、`source_tags`、`mailbox_create`、`mail_wait`。
+  - 支持 `action`：`batch_list`、`batch_get`、`batch_claim`、`lease_heartbeat`、`lease_release`、`item_result`、`badge_add`、`badge_remove`、`source_tags`、`mailbox_create`、`mail_wait`。
   - **自动租约保活**：一旦 `batch_claim` 成功，MCP Server 进程会在后台每 25 秒自动发送心跳续租，直到 `lease_release`（你在串行循环中也可每 1–2 条调一次 `lease_heartbeat` 校验租约活性）。
 - **独立持久化外链 Chrome 工具**：`ServerName: "dsh-backlinks_backlinks"`, `ToolName: "backlink_browser"`
   - 支持 `action`：`navigate`、`snapshot`（`format`: `"text"` | `"aria"` | `"interactive"`）、`click`、`fill`、`select`、`press`、`upload`、`screenshot`、`waitFor`、`closePage`、`bringToFront`、`closeBrowser`。
   - **工具边界**：外链批次发布与谷歌会话检查**必须使用 `backlink_browser`**（使用独立持久 Profile，默认离屏静默运行，绝不抢占用户日常个人 Chrome 窗口），不要调用 `browser-use` 或内置 `browser` 子代理。
-- **可视化控制台（可选）**：当用户想打开可视化面板查看批次或填写 Supermanager / Cloud-mail 令牌时，调用 `ToolName: "open_backlinks_console"`（参数 `{}` 或 `{ tab: "settings" }`）。
+- **可视化控制台（常驻右侧 `+ -> 🧩 Plugins -> 外链批次控制台`）**：当用户想打开可视化面板查看批次或填写 Supermanager / Cloud-mail 令牌时，在回复中直接给出可一键展开右侧面板的胶囊链接 **`[外链批次控制台](sidecar://dsh-backlinks/backlinks_console/)`**（或同时调用 `ToolName: "open_backlinks_console"`）。
 
 ---
 
 ## 执行流程
 
-收到“发外链”（或 `/backlink-publish [批次号...]`）后：若用户消息中已明确给出具体批次号，跳过第 1 步直接进入第 2 步（多批次按批次号从大到小依次处理）。
+收到“发外链”（或 `/backlink-publish [批次号...]`）后，先检查消息是否来自可视化工作台的一键直发：
+
+- **工作台直发免弹卡快速通道（最高优先级）**：
+  若用户消息中已携带具体批次号且包含 **`[控制台已确认参数]`**（例如：`[控制台已确认参数] 范围=仅待发布与可重试条目 | 执行模式=智能匹配 | 停靠模式=保留停靠页 | 反链认证=只认证不添加 | 子代理模型=flash`）：
+  1. **严禁再调用 `ask_question` 弹卡询问**！直接按消息中声明的批次号顺序（多批次按批次号从大到小依次执行）进入下方第 2 步做**已发布分区**，并立即进入第 3 步 `batch_claim` 认领开跑：
+     - `范围=仅待发布与可重试条目`：`batch_claim` 不传 `itemIds`（由后端默认认领 `pending` + `retryable`）或显式传入未发布且 `status="pending"` / `failureMode="retryable"` 的条目 ID；
+     - `范围=全部未完成条目`：`batch_claim` 显式传入该批次所有**未发布**条目的 `itemIds`（含此前 `manual_required` 或 `skipped` 需重跑的条目）。
+  2. 记录 `反链认证` 参数（`只认证不添加` 或 `认证并添加反链`，未指定时默认 `只认证不添加`）与 `子代理模型` 参数（`inherit` / `flash` / `pro` / `flash_lite`，未指定时默认 `inherit`），并在第 4 步派发子代理时严格传入。
+
+- **手动对话输入模式**：若用户仅输入“发外链”或 `/backlink-publish` 且未附带 `[控制台已确认参数]`，按以下标准交互步骤执行（若已给批次号则跳过第 1 步）：
 
 1. **选择批次**：
    - 调用 `backlinks`（`{ action: "batch_list" }`）。若报错提示 Supermanager 未配置令牌，先调用 `open_backlinks_console`（`{ tab: "settings" }`）引导用户填写并停止等待。
@@ -44,7 +53,7 @@ description: >-
    - 调用 `backlinks`（`{ action: "batch_get", batchId: <id> }`）获取条目详情，先做**已发布分区**：
      - 条目 `publishStatus` 为 `submitted`/`live` 或 `publishedUrl` 非空 = 已发布；同批次内同 `sourceId` 的其余条目同样视为已发布。
      - 已发布条目本次**不认领、不执行**，最终汇总时单列“已发布跳过”。
-   - 使用**一次 `ask_question` 工具调用**同时向用户确认以下 3 个问题（减少来回轮次）：
+   - 若消息未携带 `[控制台已确认参数]`，使用**一次 `ask_question` 工具调用**同时向用户确认以下 4 个问题（减少来回轮次）：
      1. **发布范围**：`["(Recommended) 仅待发布与可重试条目", "全部未完成条目"]`（如用户想手选特定域名，可在自定义项输入）；
      2. **执行模式**：
         - `"(Recommended) 智能匹配（仅发布匹配六类剧本的站点，未知类型自动跳过）"`
@@ -52,21 +61,25 @@ description: >-
      3. **停靠模式（决定批次结束后外链浏览器的去留）**：
         - `"(Recommended) 保留停靠页（关闭工作标签，保留最多 3 张人工介入停靠页待命）"`
         - `"结束即关浏览器（批次结束立即 closeBrowser 释放内存，登录态无损保留在 Profile）"`
+     4. **反链认证（遇要求互换徽标站点的处理方式）**：
+        - `"(Recommended) 只认证不添加（临时上线徽标过完对方校验提交后，立即调用 badge_remove 撤下）"`
+        - `"认证并添加反链（挂载带 rel=\"nofollow\" 的反链徽标并保留）"`
 
 3. **认领租约**：
    - 调用 `backlinks`（`{ action: "batch_claim", batchId: <id>, itemIds?: [...] }`），记下返回的 `leaseId`（此时 MCP Server 后台自动心跳已激活）。
 
-4. **选择执行拓扑**：
-   - **待执行条目 ≥ 3 且分布在不同域名** → **多域名分组并发拓扑（最多 3 路并发）**：
-     a. 按 `sourceHost` 把条目分组（分成至多 3 个分组桶）——**同一 `sourceHost` 的条目必须分在同一组串行执行**（防频控）；
-     b. 在同一轮回复中并发调用 `invoke_subagent`（`TypeName: "backlink-worker"`，若不可用则用 `"self"`；`Role: "Backlink Worker Group 1/2/3"`），派出至多 3 个并发子代理。每个子代理的 `Prompt` 必须完整包含：
+4. **选择执行拓扑与子代理模型（`Model`）**：
+   - **情况 A：待执行条目 ≥ 3 且分布在不同域名，或者用户/控制台显式指定了非 `inherit` 的 `子代理模型`（如 `flash` / `pro` / `flash_lite`）** → **委派 `backlink-worker` 子代理执行（最多 3 路并发）**：
+     > 注：当用户显式指定 `子代理模型=flash`（或 `pro` / `flash_lite`）时，即使待执行条目 `< 3` 或集中在同一域名，也委派 1 个 `Model: "<子代理模型>"` 的 `backlink-worker` 子代理执行，确保高耗时的页面快照与填表完全跑在用户选定的模型档位上，节省主会话配额。
+     a. 按 `sourceHost` 把条目分组（分成 1 至 3 个分组桶）——**同一 `sourceHost` 的条目必须分在同一组串行执行**（防频控）；
+     b. 在同一轮回复中并发调用 `invoke_subagent`（`TypeName: "backlink-worker"`，若不可用则用 `"self"`；**显式传入 `Model: "<inherit|flash|pro|flash_lite>"`**；`Role: "Backlink Worker Group 1/2/3"`），派出 1 至 3 个子代理。每个子代理的 `Prompt` 必须完整包含：
         - 分配的专属标签页名（如 `page: "group-1"`，要求该子代理每一条 `backlink_browser` 调用都必带此 `page` 参数）；
-        - `leaseId`、所选执行模式（`智能匹配` 或 `全部尝试`）、停靠模式（`保留停靠页` 或 `结束即关浏览器`）、批次的 `website` 提交资料包与 `anchors` 列表；
+        - `leaseId`、所选执行模式（`智能匹配` 或 `全部尝试`）、停靠模式（`保留停靠页` 或 `结束即关浏览器`）、反链认证模式（`只认证不添加` 或 `认证并添加反链`，默认 `只认证不添加`）、批次的 `website` 提交资料包与 `anchors` 列表；
         - 该组全部条目的完整 JSON（`id`、`sourceId`、`sourceUrl`、`submitUrl`、`sourceHost`、`category`、`tags`、`sourceNotes`、`publishStatus`、`publishedUrl`）；
-        - 明确指令：请读取并严格遵守本插件的五条硬纪律，使用 `call_mcp_tool` 调用 `ServerName: "dsh-backlinks_backlinks"` 下的 `backlink_browser` 与 `backlinks`（`item_result` + `source_tags` + 按需 `mailbox_create`/`mail_wait`/`badge_add`），不要调用 `batch_claim` / `lease_release` / `ask_question`，完成后返回每条条目的回写状态与证据表。
+        - 明确指令：请读取并严格遵守本插件的五条硬纪律与反链认证模式要求，使用 `call_mcp_tool` 调用 `ServerName: "dsh-backlinks_backlinks"` 下的 `backlink_browser` 与 `backlinks`（`item_result` + `source_tags` + 按需 `mailbox_create`/`mail_wait`/`badge_add`/`badge_remove`），不要调用 `batch_claim` / `lease_release` / `ask_question`，完成后返回每条条目的回写状态与证据表。
      c. **发出 `invoke_subagent` 后立即结束当前回合等待系统自动唤醒**（无需轮询，MCP Server 进程正在后台每 25 秒自动续期 `leaseId`）；
      d. 全部子代理返回后，核对各条目回写结果，调用 `backlinks`（`{ action: "lease_release", leaseId }`）释放租约，按停靠模式收尾（若为 `结束即关浏览器` 则调用 `backlink_browser` `{ action: "closeBrowser" }`），输出完整汇总表。
-   - **待执行条目 < 3 或集中在同一域名** → **主代理串行拓扑**：
+   - **情况 B：待执行条目 < 3（或集中在同一域名）且 `子代理模型` 为默认 `inherit`** → **主代理串行拓扑**：
      亲自按下方「单条目循环」逐条执行，每 1–2 个条目可调用一次 `lease_heartbeat`，全部完成后 `lease_release`，按停靠模式收尾并输出汇总表。
 
 ---
@@ -101,8 +114,18 @@ description: >-
    - 提交后 `navigate` 到公开非预览页面 + `snapshot`（`format: "aria"`），确认出现 `role:link` 可点击链接才回写 `live`（裸文本 URL 或被转义的 `<a href=...>` 不算；被转义回写 `failed + manual_required`，绝不重发）。明确提示待审核回写 `submitted`。
    - 调用 `item_result` 后**立即调用 `source_tags`**（`sourceId` 取条目 `sourceId`，`tags` 按实测多选：`免徽章`、`要徽章`、`可复用`、`有盾`、`付费`）。
 
-7. **互换徽标（Reciprocal Badge）**：
-   - 若对方要求先挂反链徽标：提取对方徽标 HTML → 调用 `backlinks` `{ action: "badge_add", websiteId, name, html }` → 使用 `run_command` 执行 `curl -s "https://<我方站点host>/footer/refresh"` 触发刷新 → `curl -s "https://<我方站点host>/" | grep "<对方域名>"` 实测确认上线（最多重试 3 次，每次间隔 5 秒）→ 确认上线后再回对方站点点击 Verify/提交。
+7. **互换徽标（Reciprocal Badge · 强制 `rel="nofollow"` 与反链认证开关）**：
+   - **`<a>` 标签强制纯 `rel="nofollow"`（双重保障）**：无论哪种反链认证模式，提取对方徽标 HTML 回填给 `badge_add` 时，**必须把所有 `<a ...>` 标签的 `rel` 属性强制统一为纯 `rel="nofollow"`**（不保留 `noopener`、`noreferrer` 或 `dofollow`；MCP 工具层与 Supermanager 接口层亦会自动强制改写）。
+   - **模式 A：`反链认证=只认证不添加`（默认 · 临时挂载、过验即撤，不长期留存反链）**：
+     1. 若对方仅需前端勾选“我已添加反链”即可直接提交（无服务端实时抓取校验），直接勾选提交，不调用 `badge_add`。
+     2. 若对方点击 Verify/Submit 会由其服务端实时抓取我方公网页面校验反链：
+        a. 提取对方徽标 HTML（确保 `<a>` 带纯 `rel="nofollow"`）→ 调用 `backlinks` `{ action: "badge_add", websiteId, name, html }`，**记下返回的 `backlinkId`**；
+        b. 使用 `run_command` 执行 `curl -s "https://<我方站点host>/footer/refresh"` 触发刷新 → `curl -s "https://<我方站点host>/" | grep "<对方域名>"` 实测确认临时上线（最多重试 3 次，每次间隔 5 秒）；
+        c. 立即回到对方站点点击 Verify / 完成最终提交；
+        d. **【硬性撤下铁律 · 无论过验成功或失败必执行】**：一旦对方站点的验证/提交动作结束，**必须在回写 `item_result` 前立即调用** `backlinks` `{ action: "badge_remove", websiteId, backlinkId }` 软删除该临时反链，并再次执行 `curl -s "https://<我方站点host>/footer/refresh"` 刷新撤下，确保我方接口与线上页脚不留存该反链！
+        e. 若临时挂载后对方仍拒绝通过校验（例如对方强校验拒绝 `nofollow`），完成 `badge_remove` 撤下后回写 `skipped`（`skipReason: "只认证不添加模式下对方强制校验线上反链未通过"`），并调用 `source_tags` 打上 `["要徽章"]` 标签。
+   - **模式 B：`反链认证=认证并添加反链`（保留反链）**：
+     - 若 `curl -s "https://<我方站点host>/"` 已能 grep 到对方域名，直接回对方站点 Verify/提交，不重复 `badge_add`；否则调用 `badge_add`（确保 `<a>` 带纯 `rel="nofollow"`）→ `curl -s "https://<我方站点host>/footer/refresh"` → grep 实测确认上线（最多重试 3 次，间隔 5 秒）→ 回对方站点点击 Verify/提交（保留该反链，不调用 `badge_remove`）。
 
 ---
 

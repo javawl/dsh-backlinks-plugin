@@ -26,7 +26,9 @@ user-invocable: true
    c. **停靠模式**（本次运行生效，决定结束后浏览器的去留，影响内存占用）：
       - `保留停靠页`：人工介入（CAPTCHA/登录墙）的标签页跨会话保留，浏览器保持待命；运行结束只关工作标签。停靠页（`bringToFront` 召回过的页）最多 3 张、最长保留 24 小时，超出时最早的一张自动关闭；没关的工作标签 10 分钟无操作也会自动回收。适合人工介入多、想空闲时集中处理的节奏。
       - `结束即关浏览器`：运行结束 `browser closeBrowser` 关闭整个浏览器——登录态仍在持久 profile 里无损，下次发布自动恢复；人工介入请趁运行中当场完成，或下次重跑再处理。适合内存紧张或批次间隔长的场景。
-      未回答时默认 `保留停靠页`；无人值守（headless）任务里以任务描述声明的模式为准，未声明默认 `保留停靠页`。
+      d. **反链认证**（本次运行生效，默认 `只认证不添加`）：
+      - `只认证不添加（默认）`：遇到要求互换徽标的服务端实时抓取校验时，临时 `badge_add` + `curl /footer/refresh` 过验提交后，**立即调用 `badge_remove` + `curl /footer/refresh` 撤下**，不在我方接口与线上页脚保留反链（若仍不过验，撤下后回写 `skipped` 注明“只认证不添加模式下对方强制校验线上反链未通过”并打 `要徽章`）。
+      - `认证并添加反链`：调用 `badge_add`（所有 `<a>` 标签强制纯 `rel="nofollow"`）上线并保留。
 3. `backlinks batch_claim <id> [itemIds]` 获得租约，记下 `leaseId`。
 4. **选择执行拓扑**：
    - **条目 ≥3 且分布在不同域名** → 用并发拓扑（默认并发 3）：
@@ -70,11 +72,14 @@ user-invocable: true
    - CAPTCHA/登录墙/需人工 → `failed` + `manual_required` + 原因（该标签保留为停靠页不关，新开标签继续后续条目）
    - 瞬时错误（超时/网络）→ `failed` + `retryable`
    - 付费/停服/资格不符 → `skipped` + 原因
-9. 对方要求先挂互换徽标时（"reciprocal/featured badge"），按此流程**在提交前完成**：
-   a. 从对方站点的徽标区拿到徽标 HTML（通常有 Light/Dark/Auto 三种，选一种）→ `backlinks badge_add`（`websiteId` 用批次里的网站 id，`name` 用对方站名）。
-   b. **必须让徽标真正上线**：badge_add 返回 `callbackTriggered`；无论真假，都用 bash `curl -s "https://<我方站点host>/footer/refresh"`（supermanager 里该网站配置的回调地址）触发一次站点刷新。
-   c. **必须实测确认**：`curl -s "https://<我方站点host>/"` 并 grep 对方域名，徽标 HTML 出现在页面里才算生效；没出现等 5 秒重试，最多 3 次。仍不出现 → 回写 `manual_required`（原因写"徽标已入库但站点未刷新"）。
-   d. 线上确认后，才回到对方站点做 Verify Backlink/提交。若徽标此前已挂过（curl 已能 grep 到），直接跳到 d，不要重复 badge_add。
+9. 对方要求先挂互换徽标时（"reciprocal/featured badge"），按此流程**在提交前完成**（注意：**回填徽标 HTML 的所有 `<a>` 标签必须强制覆盖为纯 `rel="nofollow"`**，不保留 `noopener`/`noreferrer`/`dofollow`）：
+   a. 从对方站点的徽标区拿到徽标 HTML（通常有 Light/Dark/Auto 三种，选一种，确保 `<a>` 为纯 `rel="nofollow"`）→ `backlinks badge_add`（`websiteId` 用批次里的网站 id，`name` 用对方站名），记下返回的 `backlinkId`。
+   b. **必须让徽标生效**：badge_add 返回 `callbackTriggered`；无论真假，都用 bash `curl -s "https://<我方站点host>/footer/refresh"`（supermanager 里该网站配置的回调地址）触发一次站点刷新。
+   c. **必须实测确认**：`curl -s "https://<我方站点host>/"` 并 grep 对方域名，徽标 HTML 出现在页面里才算生效；没出现等 5 秒重试，最多 3 次。仍不出现 →（若为 `只认证不添加` 先 `badge_remove` 清理）回写 `manual_required`（原因写"徽标已入库但站点未刷新"）。
+   d. 线上确认后，才回到对方站点做 Verify Backlink/提交。
+   e. **按反链认证模式收尾**：
+      - `只认证不添加`（默认）：无论对方站点认证/提交成功与否，**一旦认证/提交动作结束，必须在回写 `item_result` 前立即调用 `backlinks badge_remove`（传 `websiteId` + `backlinkId`）并执行 `curl -s "https://<我方站点host>/footer/refresh"` 撤下临时反链**！若临时挂载后对方仍拒绝通过校验，清理完毕后回写 `skipped`（`skipReason: "只认证不添加模式下对方强制校验线上反链未通过"`）并打 `要徽章` 标签。
+      - `认证并添加反链`：提交后保留反链，不调用 `badge_remove`；若徽标此前已挂过（curl 已能 grep 到），直接跳到 d，不要重复 `badge_add`。
 
 ## 人工兜底（持久会话）
 

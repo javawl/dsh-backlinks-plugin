@@ -5,9 +5,12 @@ import * as esbuild from 'esbuild'
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const distDir = resolve(rootDir, 'dist')
+const sidecarDistDir = resolve(rootDir, 'sidecars/backlinks_console/dist')
 
 rmSync(distDir, { recursive: true, force: true })
 mkdirSync(distDir, { recursive: true })
+rmSync(sidecarDistDir, { recursive: true, force: true })
+mkdirSync(sidecarDistDir, { recursive: true })
 
 const dshShimPlugin = {
   name: 'dsh-shims',
@@ -73,4 +76,17 @@ await esbuild.build({
   },
 })
 
-console.log('Built antigravity-plugin/dist/console.html and antigravity-plugin/dist/mcp-server.cjs')
+// 3. Build Plugin Sidecar Web Server (`sidecars/backlinks_console/dist/main.mjs`)
+await esbuild.build({
+  entryPoints: [resolve(rootDir, 'src/sidecar-server.ts')],
+  outfile: resolve(sidecarDistDir, 'main.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: ['node22'],
+  sourcemap: false,
+  external: ['sidecar_sdk'],
+  plugins: [dshShimPlugin],
+})
+
+console.log('Built dist/console.html, dist/mcp-server.cjs, and sidecars/backlinks_console/dist/main.mjs')

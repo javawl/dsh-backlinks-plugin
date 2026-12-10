@@ -11,4 +11,4 @@ Product Hunt 类、AI 工具导航。目录站的强化版。
 
 ## 常见坑
 - "Claim your listing"型：先查该站是否已收录目标网站（搜索站内）；已存在 → 走 claim 流程而不是重复提交。
-- 要求反向链接才收录：提交 + badge_add 互挂后回写 submitted，备注等对方审核。
+- 要求反向链接才收录：徽标 HTML 所有 `<a>` 强制纯 `rel="nofollow"`；默认 `只认证不添加` 模式下临时 `badge_add` + `curl` 刷新过验提交后立即 `badge_remove` + `curl` 刷新撤下（`认证并添加反链` 模式则保留），再回写 `submitted`/`live`。

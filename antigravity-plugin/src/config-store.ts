@@ -7,12 +7,27 @@ import type { ResolvedSupermanagerConfig } from '../../src/host/supermanager/pro
 
 export type ConfigSource = 'plugin' | 'env' | 'dsh-dotenv' | 'default' | 'unset'
 
+export type PublishScopePreset = 'pending' | 'all_unfinished'
+export type PublishModePreset = 'smart' | 'all'
+export type PublishDockPreset = 'keep' | 'close'
+export type WorkerModelPreset = 'inherit' | 'flash' | 'pro' | 'flash_lite'
+export type PublishBadgeModePreset = 'verify_only' | 'keep'
+
+export interface PublishPresets {
+  readonly scope: PublishScopePreset
+  readonly mode: PublishModePreset
+  readonly dock: PublishDockPreset
+  readonly workerModel: WorkerModelPreset
+  readonly badgeMode: PublishBadgeModePreset
+}
+
 export interface PersistedPluginSettings {
   supermanagerBaseUrl?: string
   supermanagerToken?: string
   cloudMailBaseUrl?: string
   cloudMailToken?: string
   browserProfileDir?: string
+  presets?: Partial<PublishPresets>
 }
 
 export interface SettingsUpdateInput {
@@ -21,11 +36,13 @@ export interface SettingsUpdateInput {
   cloudMailBaseUrl?: string | null
   cloudMailToken?: string | null
   browserProfileDir?: string | null
+  presets?: Partial<PublishPresets>
 }
 
 export interface PublicSettingsSummary {
   readonly dataDir: string
   readonly settingsFile: string
+  readonly presets: PublishPresets
   readonly supermanager: {
     readonly baseUrl: string
     readonly baseUrlSource: ConfigSource
@@ -52,6 +69,27 @@ const DEFAULT_SUPERMANAGER_BASE_URL = 'http://127.0.0.1:3000'
 const DEFAULT_CLOUDMAIL_BASE_URL = 'https://mail.screwdom.org/api'
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 const DEFAULT_BROWSER_TIMEOUT_MS = 8_000
+
+const DEFAULT_PRESETS: PublishPresets = {
+  scope: 'pending',
+  mode: 'smart',
+  dock: 'keep',
+  workerModel: 'inherit',
+  badgeMode: 'verify_only',
+}
+
+function normalizePresets(raw?: Partial<PublishPresets>): PublishPresets {
+  return {
+    scope: raw?.scope === 'all_unfinished' ? 'all_unfinished' : DEFAULT_PRESETS.scope,
+    mode: raw?.mode === 'all' ? 'all' : DEFAULT_PRESETS.mode,
+    dock: raw?.dock === 'close' ? 'close' : DEFAULT_PRESETS.dock,
+    workerModel:
+      raw?.workerModel === 'flash' || raw?.workerModel === 'pro' || raw?.workerModel === 'flash_lite'
+        ? raw.workerModel
+        : DEFAULT_PRESETS.workerModel,
+    badgeMode: raw?.badgeMode === 'keep' ? 'keep' : DEFAULT_PRESETS.badgeMode,
+  }
+}
 
 export function parseDotEnvText(raw: string): Record<string, string> {
   const out: Record<string, string> = {}
@@ -246,6 +284,7 @@ export class ConfigStore {
     return {
       dataDir: this.dataDir,
       settingsFile: this.settingsFile,
+      presets: normalizePresets(persisted.presets),
       supermanager: {
         baseUrl: smBase.value,
         baseUrlSource: smBase.source,
@@ -286,6 +325,12 @@ export class ConfigStore {
     applyField('cloudMailBaseUrl', update.cloudMailBaseUrl)
     applyField('cloudMailToken', update.cloudMailToken)
     applyField('browserProfileDir', update.browserProfileDir)
+    if (update.presets !== undefined) {
+      current.presets = normalizePresets({
+        ...current.presets,
+        ...update.presets,
+      })
+    }
 
     mkdirSync(dirname(this.settingsFile), { recursive: true, mode: 0o700 })
     const tmpFile = `${this.settingsFile}.tmp.${process.pid}.${Date.now()}`

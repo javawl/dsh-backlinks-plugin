@@ -6,12 +6,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, GenericResultView, ToolResult } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import { assertNever, type JsonValue } from '../../shared/backlinks-types.ts'
+import { assertNever, enforceNofollowOnAnchors, type JsonValue } from '../../shared/backlinks-types.ts'
 import type { BacklinkBadgeInput, BacklinkItemResult } from '../backlinks/index.ts'
 
 const ACTIONS = [
   'batch_list', 'batch_get', 'batch_claim', 'lease_heartbeat', 'lease_release',
-  'item_result', 'badge_add', 'source_tags', 'mailbox_create', 'mail_wait',
+  'item_result', 'badge_add', 'badge_remove', 'source_tags', 'mailbox_create', 'mail_wait',
 ] as const
 
 type BacklinksAction = typeof ACTIONS[number]
@@ -94,7 +94,7 @@ export function renderBacklinksValue(value: unknown): string {
 
 export function presentBacklinksCall(args: Record<string, unknown>): GenericCallView {
   const action = typeof args.action === 'string' ? args.action : 'backlinks'
-  const target = args.batchId ?? args.leaseId ?? args.itemId ?? args.websiteId ?? args.mailEmail
+  const target = args.batchId ?? args.leaseId ?? args.itemId ?? args.backlinkId ?? args.websiteId ?? args.mailEmail
   const rawInput = typeof target === 'string' ? target : typeof target === 'number' ? String(target) : undefined
   return {
     card: 'generic',
@@ -139,7 +139,7 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
       'batch_list → batch_get (pick a batch) → batch_claim (grants a lease; heartbeat every ~30s while working)',
       '→ per item: browser publishes on the target site, then item_result reports live/submitted/failed/skipped',
       '→ lease_release when done. mailbox_create + mail_wait receive site verification codes (returns code and first link).',
-      'badge_add installs a reciprocal footer badge when a site requires exchange.',
+      'badge_add installs a reciprocal footer badge when a site requires exchange (all <a> tags are forced to pure rel="nofollow"); badge_remove deletes a temporary badge immediately after verify-only submission.',
       'source_tags attaches tags to the target site by name after a publish attempt (免徽章/要徽章/可复用/有盾…); idempotent add-only.',
       'Verify before publishing: an item whose publishStatus is submitted or live, or whose publishedUrl is set, is already published — never claim or re-submit it, and a source with such a record on any item of the batch is done too; an existing link to the promoted website found on the target site also means already published — report skipped with the reason.',
       'Never re-submit an item whose outcome is unknown: report failed with failureMode manual_required instead.',
@@ -163,7 +163,8 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
       },
       leaseId: { type: 'number', description: 'Lease id for lease_heartbeat / lease_release.' },
       itemId: { type: 'number', description: 'Plan item id for item_result.' },
-      websiteId: { type: 'number', description: 'Website id for badge_add.' },
+      websiteId: { type: 'number', description: 'Website id for badge_add / badge_remove.' },
+      backlinkId: { type: 'number', description: 'Footer backlink id for badge_remove (returned by badge_add).' },
       sourceId: { type: 'number', description: 'Source id (target site) for source_tags; from batch item sourceId.' },
       status: { type: 'string', description: 'item_result status: live, submitted, failed, or skipped.' },
       publicUrl: { type: 'string', description: 'Verified public listing URL (required for live).' },
@@ -179,7 +180,7 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
         items: { type: 'string' },
         description: 'source_tags: 1-10 tag names to attach to the target site, e.g. [可复用, 免徽章].',
       },
-      html: { type: 'string', description: 'Badge HTML for badge_add.' },
+      html: { type: 'string', description: 'Badge HTML for badge_add (all <a> tags automatically forced to pure rel="nofollow").' },
       isActive: { type: 'boolean', description: 'Activate the badge immediately (default true).' },
       localPart: { type: 'string', description: 'Mailbox local part for mailbox_create.' },
       domain: { type: 'string', description: 'Mail domain for mailbox_create.' },
@@ -252,7 +253,7 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
         case 'badge_add': {
           const badge: BacklinkBadgeInput = {
             name: readNonEmpty(args, 'name'),
-            html: readNonEmpty(args, 'html'),
+            html: enforceNofollowOnAnchors(readNonEmpty(args, 'html')),
             ...(args.isActive === undefined ? {} : { isActive: args.isActive !== false }),
           }
           const outcome = await ctx.backlinks.addBadge(readId(args, 'websiteId'), badge, exec.signal)
@@ -260,6 +261,19 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
             + (outcome.callbackTriggered
               ? 'site refresh callback fired — still curl the site page to confirm the badge is live'
               : 'site refresh callback did NOT fire — curl the website footer refresh URL, then verify the badge on the live page')
+          data = outcome
+          break
+        }
+        case 'badge_remove': {
+          const outcome = await ctx.backlinks.removeBadge(
+            readId(args, 'websiteId'),
+            readId(args, 'backlinkId'),
+            exec.signal,
+          )
+          summary = `badge ${outcome.backlinkId} removed; `
+            + (outcome.callbackTriggered
+              ? 'site refresh callback fired — still curl the site footer refresh URL to confirm removal'
+              : 'site refresh callback did NOT fire — curl the website footer refresh URL to clear the temporary badge')
           data = outcome
           break
         }

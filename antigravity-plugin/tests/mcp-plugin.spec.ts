@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { BacklinkBatchSourceProvider, MailboxProvider } from '../../src/host/backlinks/types.ts'
+import type { BacklinkBadgeInput, BacklinkBatchSourceProvider, MailboxProvider } from '../../src/host/backlinks/types.ts'
+import { enforceNofollowOnAnchors } from '../../src/shared/backlinks-types.ts'
 import { BrowserError, type BrowserAutomationProvider, type BrowserCommand, type BrowserSession } from '../../src/host/browser/types.ts'
 import { ConfigStore } from '../src/config-store.ts'
 import { CONSOLE_RESOURCE_URI, createBacklinksMcpServer } from '../src/mcp-server.ts'
@@ -30,6 +31,8 @@ function createFakeProviders() {
   let released: number[] = []
   const reported: Array<{ itemId: number; status: string }> = []
   const tagged: Array<{ sourceId: number; names: readonly string[] }> = []
+  const addedBadges: Array<{ websiteId: number; badge: BacklinkBadgeInput }> = []
+  const removedBadges: Array<{ websiteId: number; backlinkId: number }> = []
 
   const batchSource: BacklinkBatchSourceProvider = {
     id: 'fake-supermanager',
@@ -117,11 +120,18 @@ function createFakeProviders() {
         batchCompleted: false,
       }
     },
-    async addBadge(_websiteId, badge) {
+    async addBadge(websiteId, badge) {
+      addedBadges.push({ websiteId, badge })
       return {
         backlinkId: 42,
-        name: badge.name,
-        isActive: badge.isActive ?? true,
+        callbackTriggered: true,
+      }
+    },
+    async removeBadge(websiteId, backlinkId) {
+      removedBadges.push({ websiteId, backlinkId })
+      return {
+        backlinkId,
+        deleted: true,
         callbackTriggered: true,
       }
     },
@@ -197,6 +207,8 @@ function createFakeProviders() {
     getReleased: () => released,
     getReported: () => reported,
     getTagged: () => tagged,
+    getAddedBadges: () => addedBadges,
+    getRemovedBadges: () => removedBadges,
     getBrowserOpens: () => openCount,
     getBrowserCommands: () => commands,
     triggerDeadSessionOnce: () => {
@@ -283,11 +295,60 @@ describe('Backlinks MCP Server, Auto-Heartbeat, and MCP App Console', () => {
 
       const consoleTool = toolsList.tools.find(t => t.name === 'open_backlinks_console')
       expect((consoleTool?._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri).toBe(CONSOLE_RESOURCE_URI)
-      const agyUi = consoleTool?._meta?.['com.google.antigravity/ui'] as { entrypoints?: unknown[] } | undefined
-      expect(agyUi?.entrypoints?.length).toBe(2)
+      const agyUi = consoleTool?._meta?.['com.google.antigravity/ui'] as { entrypoints?: Array<{ type?: string }> } | undefined
+      expect(agyUi?.entrypoints).toEqual([{ type: 'aux_pane', title: '外链批次控制台' }])
 
       const appOnlyTool = toolsList.tools.find(t => t.name === 'app_save_settings')
       expect((appOnlyTool?._meta?.ui as { visibility?: string[] } | undefined)?.visibility).toEqual(['app'])
+
+      // Default badgeMode is verify_only ("只认证不添加")
+      expect(instance.configStore.getPublicSummary().presets.badgeMode).toBe('verify_only')
+
+      // Persist execution presets, worker model tier, and badgeMode
+      const savePresetsRes = await client.callTool({
+        name: 'app_save_presets',
+        arguments: { scope: 'all_unfinished', mode: 'all', dock: 'close', workerModel: 'flash', badgeMode: 'keep' },
+      })
+      expect(savePresetsRes.isError).toBeFalsy()
+      expect(instance.configStore.getPublicSummary().presets).toEqual({
+        scope: 'all_unfinished',
+        mode: 'all',
+        dock: 'close',
+        workerModel: 'flash',
+        badgeMode: 'keep',
+      })
+
+      // Reciprocal badge_add forces pure rel="nofollow" on <a> tags, and badge_remove deletes temporary badges
+      const badgeAddRes = await client.callTool({
+        name: 'backlinks',
+        arguments: {
+          action: 'badge_add',
+          websiteId: 3,
+          name: 'Dir One',
+          html: '<a href="https://dir1.example.org" target="_blank" rel="noopener noreferrer"><img src="https://dir1.example.org/b.svg" alt="a > b"></a>',
+        },
+      })
+      expect(badgeAddRes.isError).toBeFalsy()
+      expect(fakes.getAddedBadges()).toEqual([
+        {
+          websiteId: 3,
+          badge: {
+            name: 'Dir One',
+            html: '<a href="https://dir1.example.org" target="_blank" rel="nofollow"><img src="https://dir1.example.org/b.svg" alt="a > b"></a>',
+          },
+        },
+      ])
+
+      const badgeRemoveRes = await client.callTool({
+        name: 'backlinks',
+        arguments: { action: 'badge_remove', websiteId: 3, backlinkId: 42 },
+      })
+      expect(badgeRemoveRes.isError).toBeFalsy()
+      expect(fakes.getRemovedBadges()).toEqual([{ websiteId: 3, backlinkId: 42 }])
+
+      expect(
+        enforceNofollowOnAnchors(`<A REL='dofollow' href='https://x.example'>X</A><abbr title="ok">ok</abbr>`),
+      ).toBe(`<A href='https://x.example' rel="nofollow">X</A><abbr title="ok">ok</abbr>`)
 
       // Claim batch -> triggers auto-heartbeat in background
       const claimRes = await client.callTool({
@@ -391,6 +452,11 @@ describe('Backlinks MCP Server, Auto-Heartbeat, and MCP App Console', () => {
       const html = first && 'text' in first ? first.text : ''
       expect(html).toContain('外链批次控制台')
       expect(html).toContain('Backlinks Batch Console')
+      expect(html).toContain('[hidden]')
+      expect(html).toContain('preset-model')
+      expect(html).toContain('preset-badge-mode')
+      expect(html).toContain('只认证不添加')
+      expect(html).toContain('fallback-dialog')
 
       const consoleOpen = await client.callTool({
         name: 'open_backlinks_console',
@@ -398,6 +464,18 @@ describe('Backlinks MCP Server, Auto-Heartbeat, and MCP App Console', () => {
       })
       expect(consoleOpen.isError).toBeFalsy()
       expect(consoleOpen.structuredContent).toBeDefined()
+
+      // Verify plugin sidecar manifest & built bundle exist for `+ -> Plugins` menu
+      const sidecarManifestPath = resolve(import.meta.dirname, '../sidecars/backlinks_console/sidecar.json')
+      const sidecarBundlePath = resolve(import.meta.dirname, '../sidecars/backlinks_console/dist/main.mjs')
+      expect(existsSync(sidecarManifestPath)).toBe(true)
+      expect(existsSync(sidecarBundlePath)).toBe(true)
+      const sidecarJson = JSON.parse(readFileSync(sidecarManifestPath, 'utf8')) as {
+        has_web_ui?: boolean
+        ui_config?: { views?: Array<{ entrypoint?: string; title?: string }> }
+      }
+      expect(sidecarJson.has_web_ui).toBe(true)
+      expect(sidecarJson.ui_config?.views?.[0]?.entrypoint).toBe('SIDECAR_UI_ENTRYPOINT_AUX_PANE')
     } finally {
       await client.close()
     }

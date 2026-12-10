@@ -2,7 +2,7 @@
  * Host-side provider interfaces and error class for `ctx.backlinks`.
  */
 import { HarnessError } from '@deepseek-ai/dsh-llm';
-import type { BacklinkBadgeInput, BacklinkBadgeResult, BacklinkBatchDetail, BacklinkBatchSummary, BacklinkHeartbeat, BacklinkItemOutcome, BacklinkItemResult, BacklinkLeaseClaim, BacklinkTagResult, MailboxAddress, MailPollOptions, VerificationMail } from '../../shared/backlinks-types.ts';
+import type { BacklinkBadgeInput, BacklinkBadgeRemoveResult, BacklinkBadgeResult, BacklinkBatchDetail, BacklinkBatchSummary, BacklinkHeartbeat, BacklinkItemOutcome, BacklinkItemResult, BacklinkLeaseClaim, BacklinkTagResult, MailboxAddress, MailPollOptions, VerificationMail } from '../../shared/backlinks-types.ts';
 export type * from '../../shared/backlinks-types.ts';
 export interface BacklinkBatchSourceProvider {
     readonly id: string;
@@ -14,6 +14,7 @@ export interface BacklinkBatchSourceProvider {
     release(leaseId: number, signal?: AbortSignal): Promise<void>;
     reportItemResult(itemId: number, result: BacklinkItemResult, signal?: AbortSignal): Promise<BacklinkItemOutcome>;
     addBadge(websiteId: number, badge: BacklinkBadgeInput, signal?: AbortSignal): Promise<BacklinkBadgeResult>;
+    removeBadge(websiteId: number, backlinkId: number, signal?: AbortSignal): Promise<BacklinkBadgeRemoveResult>;
     tagSource(sourceId: number, names: readonly string[], signal?: AbortSignal): Promise<BacklinkTagResult>;
 }
 export interface MailboxProvider {

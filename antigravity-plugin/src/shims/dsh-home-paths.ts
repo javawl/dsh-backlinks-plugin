@@ -3,15 +3,21 @@
  * routing disposable screenshot caches into the Antigravity plugin data directory
  * (or `~/.dsh/cache` as fallback).
  */
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-export function resolvePluginDataRoot(): string {
-  const fromEnv = process.env.ANTIGRAVITY_BACKLINKS_DATA_DIR?.trim() || process.env.PLUGIN_DATA?.trim()
+export function resolvePluginDataRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const fromEnv = env.ANTIGRAVITY_BACKLINKS_DATA_DIR?.trim() || env.PLUGIN_DATA?.trim()
   if (fromEnv && !fromEnv.includes('${')) {
     return fromEnv
   }
-  return join(homedir(), '.gemini', 'antigravity', 'plugin-data', 'dsh-backlinks')
+  const underscoreDir = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'dsh-backlinks')
+  const hyphenDir = join(homedir(), '.gemini', 'antigravity', 'plugin-data', 'dsh-backlinks')
+  if (existsSync(hyphenDir) && !existsSync(underscoreDir)) {
+    return hyphenDir
+  }
+  return underscoreDir
 }
 
 export function dshCachePath(...segments: string[]): string {
