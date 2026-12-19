@@ -59,6 +59,167 @@ export interface BacklinkWebsiteAnchor {
   readonly targetUrl: string
 }
 
+/** Canonical 8 placement-mechanism categories shared with Supermanager. */
+export const CANONICAL_BACKLINK_CATEGORIES = [
+  '评论',
+  '导航站',
+  '论坛',
+  '博客',
+  '个人主页',
+  '游戏站',
+  '工具站',
+  '内容站',
+] as const
+
+export type CanonicalBacklinkCategory = (typeof CANONICAL_BACKLINK_CATEGORIES)[number]
+export type ClassificationConfidence = 'high' | 'medium' | 'low'
+export type BacklinkLinkType = 'dofollow' | 'nofollow'
+export type BacklinkPaymentType = 'free' | 'paid' | 'exchange'
+
+export interface BacklinkTagGroupSpec {
+  readonly key: string
+  readonly label: string
+  readonly exclusive: boolean
+  readonly tags: readonly string[]
+}
+
+export const CONTROLLED_AGENT_TAG_GROUPS: readonly BacklinkTagGroupSpec[] = [
+  { key: 'review', label: '审核时效', exclusive: true, tags: ['即时上线', '需审核'] },
+  { key: 'badge', label: '徽标要求', exclusive: true, tags: ['免徽章', '要徽章'] },
+  { key: 'link_type', label: '链接属性', exclusive: true, tags: ['dofollow', 'nofollow'] },
+  { key: 'auth', label: '登录门槛', exclusive: true, tags: ['免登录', '邮箱注册', '谷歌登录', '需人工登录'] },
+  { key: 'availability', label: '费用与可用性', exclusive: true, tags: ['免费', '付费', '死链失效', '无可用入口'] },
+  { key: 'traits', label: '风控与留链特征', exclusive: false, tags: ['可复用', '有盾', '带验证码', '表单直填Website', '正文嵌链'] },
+] as const
+
+export const CONTROLLED_AGENT_TAGS: readonly string[] = CONTROLLED_AGENT_TAG_GROUPS.flatMap(g => g.tags)
+const CONTROLLED_AGENT_TAG_SET = new Set<string>(CONTROLLED_AGENT_TAGS)
+const EXCLUSIVE_GROUP_BY_TAG = new Map<string, readonly string[]>()
+for (const group of CONTROLLED_AGENT_TAG_GROUPS) {
+  if (!group.exclusive) continue
+  for (const tag of group.tags) EXCLUSIVE_GROUP_BY_TAG.set(tag, group.tags)
+}
+
+const AGENT_TAG_SYNONYMS: Readonly<Record<string, string>> = {
+  即时上线: '即时上线',
+  即时生效: '即时上线',
+  即时发布: '即时上线',
+  即时公开: '即时上线',
+  秒过: '即时上线',
+  免审核: '即时上线',
+  免审: '即时上线',
+  需审核: '需审核',
+  待审核: '需审核',
+  需要审核: '需审核',
+  免徽章: '免徽章',
+  无需徽章: '免徽章',
+  免反链: '免徽章',
+  要徽章: '要徽章',
+  需徽章: '要徽章',
+  要反链: '要徽章',
+  互换: '要徽章',
+  dofollow: 'dofollow',
+  nofollow: 'nofollow',
+  免登录: '免登录',
+  免注册: '免登录',
+  邮箱注册: '邮箱注册',
+  需注册: '邮箱注册',
+  谷歌登录: '谷歌登录',
+  需google登录: '谷歌登录',
+  需人工登录: '需人工登录',
+  需登录: '需人工登录',
+  要登录: '需人工登录',
+  需人工: '需人工登录',
+  免费: '免费',
+  付费: '付费',
+  死链失效: '死链失效',
+  死链: '死链失效',
+  已下线: '死链失效',
+  失效: '死链失效',
+  不可用: '死链失效',
+  无法访问: '死链失效',
+  '404错误': '死链失效',
+  无可用入口: '无可用入口',
+  无评论区: '无可用入口',
+  评论关闭: '无可用入口',
+  no_form: '无可用入口',
+  可复用: '可复用',
+  有盾: '有盾',
+  带验证码: '带验证码',
+  has_captcha: '带验证码',
+  表单直填website: '表单直填Website',
+  正文嵌链: '正文嵌链',
+}
+
+export function normalizeControlledAgentTags(rawTags: readonly string[]): {
+  readonly canonical: readonly string[]
+  readonly dropped: readonly string[]
+} {
+  const chosen: string[] = []
+  const dropped: string[] = []
+  const droppedSeen = new Set<string>()
+  for (const raw of rawTags) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const mapped = CONTROLLED_AGENT_TAG_SET.has(trimmed)
+      ? trimmed
+      : AGENT_TAG_SYNONYMS[trimmed.toLowerCase()]
+    if (!mapped) {
+      if (!droppedSeen.has(trimmed)) {
+        droppedSeen.add(trimmed)
+        dropped.push(trimmed)
+      }
+      continue
+    }
+    const siblings = EXCLUSIVE_GROUP_BY_TAG.get(mapped)
+    if (siblings) {
+      for (let i = chosen.length - 1; i >= 0; i -= 1) {
+        if (siblings.includes(chosen[i]!) && chosen[i] !== mapped) {
+          chosen.splice(i, 1)
+        }
+      }
+    }
+    if (!chosen.includes(mapped)) chosen.push(mapped)
+  }
+  return { canonical: chosen, dropped }
+}
+
+export function hasStrongCommentUrlEvidence(url: string | undefined | null): boolean {
+  if (!url) return false
+  return /(?:#comment-\d+|#comments(?:$|[^\w-])|\/comment-page-\d+|#respond|\?unapproved=\d+|[?&](?:showcomment|sc)=\d+|#c\d{10,}|journal_blog_post_id=|route=journal3(?:%2f|\/)blog)/iu.test(
+    url,
+  )
+}
+
+export function guardAgentCategory(
+  category: string | undefined,
+  publicUrl: string | undefined,
+): { readonly category: string | undefined; readonly correctedFrom: string | null } {
+  const trimmed = category?.trim()
+  if (!trimmed) return { category: undefined, correctedFrom: null }
+  if ((trimmed === '博客' || trimmed === '内容站') && hasStrongCommentUrlEvidence(publicUrl)) {
+    return { category: '评论', correctedFrom: trimmed }
+  }
+  return { category: trimmed, correctedFrom: null }
+}
+
+export function classifyRelLinkType(relAttr: string | null | undefined): BacklinkLinkType {
+  const tokens = (relAttr ?? '')
+    .toLowerCase()
+    .split(/\s+/u)
+    .filter(Boolean)
+  if (tokens.includes('nofollow') || tokens.includes('ugc') || tokens.includes('sponsored')) {
+    return 'nofollow'
+  }
+  return 'dofollow'
+}
+
+export interface BacklinkBatchTaxonomy {
+  readonly categories: readonly string[]
+  readonly canonicalCategories: readonly string[]
+  readonly tagGroups: readonly BacklinkTagGroupSpec[]
+}
+
 /** Batch detail: everything an executor needs before claiming. */
 export interface BacklinkBatchDetail {
   readonly batch: BacklinkBatchSummary
@@ -76,6 +237,7 @@ export interface BacklinkBatchDetail {
   }
   readonly anchors: readonly BacklinkWebsiteAnchor[]
   readonly items: readonly BacklinkBatchItem[]
+  readonly taxonomy?: BacklinkBatchTaxonomy
 }
 
 /** A granted lease plus the claimed items' payloads. */
@@ -91,12 +253,21 @@ export interface BacklinkHeartbeat {
   readonly leaseExpiresAt: string
 }
 
+export interface BacklinkResultMetadata {
+  readonly category?: string
+  readonly classificationConfidence?: ClassificationConfidence
+  readonly classificationReason?: string
+  readonly linkType?: BacklinkLinkType
+  readonly paymentType?: BacklinkPaymentType
+  readonly discoveredSubmitUrl?: string
+}
+
 /** Agent-reported item outcome (closed union). */
 export type BacklinkItemResult =
-  | { readonly status: 'live'; readonly publicUrl: string; readonly anchorText: string; readonly targetUrl: string; readonly evidence?: string }
-  | { readonly status: 'submitted'; readonly publicUrl?: string; readonly anchorText: string; readonly targetUrl: string; readonly evidence?: string }
-  | { readonly status: 'failed'; readonly failureMode: 'retryable' | 'manual_required'; readonly failureReason: string; readonly evidence?: string }
-  | { readonly status: 'skipped'; readonly skipReason: string }
+  | ({ readonly status: 'live'; readonly publicUrl: string; readonly anchorText: string; readonly targetUrl: string; readonly evidence?: string } & BacklinkResultMetadata)
+  | ({ readonly status: 'submitted'; readonly publicUrl?: string; readonly anchorText: string; readonly targetUrl: string; readonly evidence?: string } & BacklinkResultMetadata)
+  | ({ readonly status: 'failed'; readonly failureMode: 'retryable' | 'manual_required'; readonly failureReason: string; readonly evidence?: string } & Omit<BacklinkResultMetadata, 'linkType'>)
+  | ({ readonly status: 'skipped'; readonly skipReason: string } & Omit<BacklinkResultMetadata, 'linkType'>)
 
 /** Server-side effect of one reported result. */
 export interface BacklinkItemOutcome {
@@ -239,6 +410,8 @@ export function enforceNofollowOnAnchors(html: string): string {
 export interface BacklinkTagResult {
   readonly sourceId: number
   readonly attached: readonly { id: number; name: string; created: boolean }[]
+  readonly replaced?: readonly string[]
+  readonly dropped?: readonly string[]
 }
 
 /** A created mailbox address. */

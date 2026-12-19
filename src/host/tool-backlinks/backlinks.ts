@@ -6,7 +6,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, GenericResultView, ToolResult } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import { assertNever, enforceNofollowOnAnchors, type JsonValue } from '../../shared/backlinks-types.ts'
+import {
+  assertNever,
+  CANONICAL_BACKLINK_CATEGORIES,
+  CONTROLLED_AGENT_TAGS,
+  enforceNofollowOnAnchors,
+  guardAgentCategory,
+  normalizeControlledAgentTags,
+  type BacklinkLinkType,
+  type BacklinkPaymentType,
+  type ClassificationConfidence,
+  type JsonValue,
+} from '../../shared/backlinks-types.ts'
 import type { BacklinkBadgeInput, BacklinkItemResult } from '../backlinks/index.ts'
 
 const ACTIONS = [
@@ -45,17 +56,63 @@ function readOptionalString(args: Record<string, unknown>, field: string): strin
   return value
 }
 
+function readOptionalConfidence(args: Record<string, unknown>): ClassificationConfidence | undefined {
+  const raw = readOptionalString(args, 'classificationConfidence')?.trim()
+  if (!raw) return undefined
+  if (raw === 'high' || raw === 'medium' || raw === 'low') return raw
+  throw new Error('backlinks classificationConfidence must be high, medium, or low.')
+}
+
+function readOptionalLinkType(args: Record<string, unknown>): BacklinkLinkType | undefined {
+  const raw = readOptionalString(args, 'linkType')?.trim().toLowerCase()
+  if (!raw) return undefined
+  if (raw === 'dofollow' || raw === 'nofollow') return raw
+  throw new Error('backlinks linkType must be dofollow or nofollow.')
+}
+
+function readOptionalPaymentType(args: Record<string, unknown>): BacklinkPaymentType | undefined {
+  const raw = readOptionalString(args, 'paymentType')?.trim().toLowerCase()
+  if (!raw) return undefined
+  if (raw === 'free' || raw === 'paid' || raw === 'exchange') return raw
+  throw new Error('backlinks paymentType must be free, paid, or exchange.')
+}
+
 export function parseItemResult(args: Record<string, unknown>): BacklinkItemResult {
   const evidence = readOptionalString(args, 'evidence')
+  const rawCategory = readOptionalString(args, 'category')?.trim()
+  const classificationConfidence = readOptionalConfidence(args)
+  const classificationReason = readOptionalString(args, 'classificationReason')?.trim()
+  const paymentType = readOptionalPaymentType(args)
+  const discoveredSubmitUrl = readOptionalString(args, 'discoveredSubmitUrl')?.trim()
+
+  const buildMeta = (publicUrl: string | undefined, includeLinkType: boolean) => {
+    const guarded = guardAgentCategory(rawCategory, publicUrl)
+    const linkType = includeLinkType ? readOptionalLinkType(args) : undefined
+    const reason = guarded.correctedFrom
+      ? `公开链接命中评论锚点，由「${guarded.correctedFrom}」自动纠偏为「${guarded.category}」`
+      : classificationReason
+    return {
+      ...(guarded.category === undefined ? {} : { category: guarded.category }),
+      ...(classificationConfidence === undefined ? {} : { classificationConfidence }),
+      ...(reason === undefined ? {} : { classificationReason: reason }),
+      ...(linkType === undefined ? {} : { linkType }),
+      ...(paymentType === undefined ? {} : { paymentType }),
+      ...(discoveredSubmitUrl === undefined ? {} : { discoveredSubmitUrl }),
+    }
+  }
+
   switch (args.status) {
-    case 'live':
+    case 'live': {
+      const publicUrl = readNonEmpty(args, 'publicUrl')
       return {
         status: 'live',
-        publicUrl: readNonEmpty(args, 'publicUrl'),
+        publicUrl,
         anchorText: readNonEmpty(args, 'anchorText'),
         targetUrl: readNonEmpty(args, 'targetUrl'),
         ...(evidence === undefined ? {} : { evidence }),
+        ...buildMeta(publicUrl, true),
       }
+    }
     case 'submitted': {
       const publicUrl = readOptionalString(args, 'publicUrl')
       return {
@@ -64,6 +121,7 @@ export function parseItemResult(args: Record<string, unknown>): BacklinkItemResu
         anchorText: readNonEmpty(args, 'anchorText'),
         targetUrl: readNonEmpty(args, 'targetUrl'),
         ...(evidence === undefined ? {} : { evidence }),
+        ...buildMeta(publicUrl, true),
       }
     }
     case 'failed': {
@@ -76,10 +134,15 @@ export function parseItemResult(args: Record<string, unknown>): BacklinkItemResu
         failureMode,
         failureReason: readNonEmpty(args, 'failureReason'),
         ...(evidence === undefined ? {} : { evidence }),
+        ...buildMeta(undefined, false),
       }
     }
     case 'skipped':
-      return { status: 'skipped', skipReason: readNonEmpty(args, 'skipReason') }
+      return {
+        status: 'skipped',
+        skipReason: readNonEmpty(args, 'skipReason'),
+        ...buildMeta(undefined, false),
+      }
     default:
       throw new Error('backlinks item_result requires status live, submitted, failed, or skipped.')
   }
@@ -171,6 +234,30 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
       anchorText: { type: 'string', description: 'Anchor text used (live/submitted).' },
       targetUrl: { type: 'string', description: 'Target URL used (live/submitted).' },
       evidence: { type: 'string', description: 'One-line evidence note stored with the result.' },
+      category: {
+        type: 'string',
+        description: `Placement-mechanism category (one of: ${CANONICAL_BACKLINK_CATEGORIES.join(', ')}). Required on live/submitted; optional on failed/skipped when observed.`,
+      },
+      classificationConfidence: {
+        type: 'string',
+        description: 'Category confidence: high (verified live/submitted placement), medium, or low.',
+      },
+      classificationReason: {
+        type: 'string',
+        description: 'Short Chinese reason explaining the chosen placement category.',
+      },
+      linkType: {
+        type: 'string',
+        description: 'Measured link rel attribute on live public page: dofollow or nofollow.',
+      },
+      paymentType: {
+        type: 'string',
+        description: 'Observed payment model: free, paid, or exchange.',
+      },
+      discoveredSubmitUrl: {
+        type: 'string',
+        description: 'Real submission form URL discovered during execution (fills empty submit_url).',
+      },
       failureMode: { type: 'string', description: 'failed classification: retryable or manual_required.' },
       failureReason: { type: 'string', description: 'Why the item failed.' },
       skipReason: { type: 'string', description: 'Why the item is skipped.' },
@@ -178,7 +265,7 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
       tags: {
         type: 'array',
         items: { type: 'string' },
-        description: 'source_tags: 1-10 tag names to attach to the target site, e.g. [可复用, 免徽章].',
+        description: `source_tags: 1-10 controlled tag names from (${CONTROLLED_AGENT_TAGS.join(', ')}); exclusive groups auto-replace conflicting tags.`,
       },
       html: { type: 'string', description: 'Badge HTML for badge_add (all <a> tags automatically forced to pure rel="nofollow").' },
       isActive: { type: 'boolean', description: 'Activate the badge immediately (default true).' },
@@ -283,10 +370,17 @@ export function applyBacklinksTool(ctx: Context, timeoutMs: number): void {
             || names.some(name => typeof name !== 'string' || name.trim().length === 0 || name.trim().length > 100)) {
             throw new Error('backlinks source_tags requires a tags array of 1-10 non-empty names.')
           }
-          const unique = [...new Set((names as string[]).map(name => name.trim()))]
-          const outcome = await ctx.backlinks.tagSource(readId(args, 'sourceId'), unique, exec.signal)
-          summary = `tags ${unique.join(', ')} attached to source ${readId(args, 'sourceId')}`
-          data = outcome
+          const { canonical, dropped } = normalizeControlledAgentTags(names as string[])
+          const sourceId = readId(args, 'sourceId')
+          if (canonical.length === 0) {
+            summary = `no controlled tags recognized (dropped: ${dropped.join(', ')})`
+            data = { sourceId, attached: [], replaced: [], dropped }
+            break
+          }
+          const outcome = await ctx.backlinks.tagSource(sourceId, canonical, exec.signal)
+          summary = `tags ${canonical.join(', ')} attached to source ${sourceId}`
+            + (dropped.length > 0 ? ` (dropped: ${dropped.join(', ')})` : '')
+          data = { ...outcome, ...(dropped.length > 0 ? { dropped: [...(outcome.dropped ?? []), ...dropped] } : {}) }
           break
         }
         case 'mailbox_create': {

@@ -28832,6 +28832,129 @@ var import_playwright_core = require("playwright-core");
 function assertNever2(_value, message) {
   throw new Error(message);
 }
+var CANONICAL_BACKLINK_CATEGORIES = [
+  "\u8BC4\u8BBA",
+  "\u5BFC\u822A\u7AD9",
+  "\u8BBA\u575B",
+  "\u535A\u5BA2",
+  "\u4E2A\u4EBA\u4E3B\u9875",
+  "\u6E38\u620F\u7AD9",
+  "\u5DE5\u5177\u7AD9",
+  "\u5185\u5BB9\u7AD9"
+];
+var CONTROLLED_AGENT_TAG_GROUPS = [
+  { key: "review", label: "\u5BA1\u6838\u65F6\u6548", exclusive: true, tags: ["\u5373\u65F6\u4E0A\u7EBF", "\u9700\u5BA1\u6838"] },
+  { key: "badge", label: "\u5FBD\u6807\u8981\u6C42", exclusive: true, tags: ["\u514D\u5FBD\u7AE0", "\u8981\u5FBD\u7AE0"] },
+  { key: "link_type", label: "\u94FE\u63A5\u5C5E\u6027", exclusive: true, tags: ["dofollow", "nofollow"] },
+  { key: "auth", label: "\u767B\u5F55\u95E8\u69DB", exclusive: true, tags: ["\u514D\u767B\u5F55", "\u90AE\u7BB1\u6CE8\u518C", "\u8C37\u6B4C\u767B\u5F55", "\u9700\u4EBA\u5DE5\u767B\u5F55"] },
+  { key: "availability", label: "\u8D39\u7528\u4E0E\u53EF\u7528\u6027", exclusive: true, tags: ["\u514D\u8D39", "\u4ED8\u8D39", "\u6B7B\u94FE\u5931\u6548", "\u65E0\u53EF\u7528\u5165\u53E3"] },
+  { key: "traits", label: "\u98CE\u63A7\u4E0E\u7559\u94FE\u7279\u5F81", exclusive: false, tags: ["\u53EF\u590D\u7528", "\u6709\u76FE", "\u5E26\u9A8C\u8BC1\u7801", "\u8868\u5355\u76F4\u586BWebsite", "\u6B63\u6587\u5D4C\u94FE"] }
+];
+var CONTROLLED_AGENT_TAGS = CONTROLLED_AGENT_TAG_GROUPS.flatMap((g) => g.tags);
+var CONTROLLED_AGENT_TAG_SET = new Set(CONTROLLED_AGENT_TAGS);
+var EXCLUSIVE_GROUP_BY_TAG = /* @__PURE__ */ new Map();
+for (const group of CONTROLLED_AGENT_TAG_GROUPS) {
+  if (!group.exclusive) continue;
+  for (const tag of group.tags) EXCLUSIVE_GROUP_BY_TAG.set(tag, group.tags);
+}
+var AGENT_TAG_SYNONYMS = {
+  \u5373\u65F6\u4E0A\u7EBF: "\u5373\u65F6\u4E0A\u7EBF",
+  \u5373\u65F6\u751F\u6548: "\u5373\u65F6\u4E0A\u7EBF",
+  \u5373\u65F6\u53D1\u5E03: "\u5373\u65F6\u4E0A\u7EBF",
+  \u5373\u65F6\u516C\u5F00: "\u5373\u65F6\u4E0A\u7EBF",
+  \u79D2\u8FC7: "\u5373\u65F6\u4E0A\u7EBF",
+  \u514D\u5BA1\u6838: "\u5373\u65F6\u4E0A\u7EBF",
+  \u514D\u5BA1: "\u5373\u65F6\u4E0A\u7EBF",
+  \u9700\u5BA1\u6838: "\u9700\u5BA1\u6838",
+  \u5F85\u5BA1\u6838: "\u9700\u5BA1\u6838",
+  \u9700\u8981\u5BA1\u6838: "\u9700\u5BA1\u6838",
+  \u514D\u5FBD\u7AE0: "\u514D\u5FBD\u7AE0",
+  \u65E0\u9700\u5FBD\u7AE0: "\u514D\u5FBD\u7AE0",
+  \u514D\u53CD\u94FE: "\u514D\u5FBD\u7AE0",
+  \u8981\u5FBD\u7AE0: "\u8981\u5FBD\u7AE0",
+  \u9700\u5FBD\u7AE0: "\u8981\u5FBD\u7AE0",
+  \u8981\u53CD\u94FE: "\u8981\u5FBD\u7AE0",
+  \u4E92\u6362: "\u8981\u5FBD\u7AE0",
+  dofollow: "dofollow",
+  nofollow: "nofollow",
+  \u514D\u767B\u5F55: "\u514D\u767B\u5F55",
+  \u514D\u6CE8\u518C: "\u514D\u767B\u5F55",
+  \u90AE\u7BB1\u6CE8\u518C: "\u90AE\u7BB1\u6CE8\u518C",
+  \u9700\u6CE8\u518C: "\u90AE\u7BB1\u6CE8\u518C",
+  \u8C37\u6B4C\u767B\u5F55: "\u8C37\u6B4C\u767B\u5F55",
+  \u9700google\u767B\u5F55: "\u8C37\u6B4C\u767B\u5F55",
+  \u9700\u4EBA\u5DE5\u767B\u5F55: "\u9700\u4EBA\u5DE5\u767B\u5F55",
+  \u9700\u767B\u5F55: "\u9700\u4EBA\u5DE5\u767B\u5F55",
+  \u8981\u767B\u5F55: "\u9700\u4EBA\u5DE5\u767B\u5F55",
+  \u9700\u4EBA\u5DE5: "\u9700\u4EBA\u5DE5\u767B\u5F55",
+  \u514D\u8D39: "\u514D\u8D39",
+  \u4ED8\u8D39: "\u4ED8\u8D39",
+  \u6B7B\u94FE\u5931\u6548: "\u6B7B\u94FE\u5931\u6548",
+  \u6B7B\u94FE: "\u6B7B\u94FE\u5931\u6548",
+  \u5DF2\u4E0B\u7EBF: "\u6B7B\u94FE\u5931\u6548",
+  \u5931\u6548: "\u6B7B\u94FE\u5931\u6548",
+  \u4E0D\u53EF\u7528: "\u6B7B\u94FE\u5931\u6548",
+  \u65E0\u6CD5\u8BBF\u95EE: "\u6B7B\u94FE\u5931\u6548",
+  "404\u9519\u8BEF": "\u6B7B\u94FE\u5931\u6548",
+  \u65E0\u53EF\u7528\u5165\u53E3: "\u65E0\u53EF\u7528\u5165\u53E3",
+  \u65E0\u8BC4\u8BBA\u533A: "\u65E0\u53EF\u7528\u5165\u53E3",
+  \u8BC4\u8BBA\u5173\u95ED: "\u65E0\u53EF\u7528\u5165\u53E3",
+  no_form: "\u65E0\u53EF\u7528\u5165\u53E3",
+  \u53EF\u590D\u7528: "\u53EF\u590D\u7528",
+  \u6709\u76FE: "\u6709\u76FE",
+  \u5E26\u9A8C\u8BC1\u7801: "\u5E26\u9A8C\u8BC1\u7801",
+  has_captcha: "\u5E26\u9A8C\u8BC1\u7801",
+  \u8868\u5355\u76F4\u586Bwebsite: "\u8868\u5355\u76F4\u586BWebsite",
+  \u6B63\u6587\u5D4C\u94FE: "\u6B63\u6587\u5D4C\u94FE"
+};
+function normalizeControlledAgentTags(rawTags) {
+  const chosen = [];
+  const dropped = [];
+  const droppedSeen = /* @__PURE__ */ new Set();
+  for (const raw of rawTags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const mapped = CONTROLLED_AGENT_TAG_SET.has(trimmed) ? trimmed : AGENT_TAG_SYNONYMS[trimmed.toLowerCase()];
+    if (!mapped) {
+      if (!droppedSeen.has(trimmed)) {
+        droppedSeen.add(trimmed);
+        dropped.push(trimmed);
+      }
+      continue;
+    }
+    const siblings = EXCLUSIVE_GROUP_BY_TAG.get(mapped);
+    if (siblings) {
+      for (let i = chosen.length - 1; i >= 0; i -= 1) {
+        if (siblings.includes(chosen[i]) && chosen[i] !== mapped) {
+          chosen.splice(i, 1);
+        }
+      }
+    }
+    if (!chosen.includes(mapped)) chosen.push(mapped);
+  }
+  return { canonical: chosen, dropped };
+}
+function hasStrongCommentUrlEvidence(url2) {
+  if (!url2) return false;
+  return /(?:#comment-\d+|#comments(?:$|[^\w-])|\/comment-page-\d+|#respond|\?unapproved=\d+|[?&](?:showcomment|sc)=\d+|#c\d{10,}|journal_blog_post_id=|route=journal3(?:%2f|\/)blog)/iu.test(
+    url2
+  );
+}
+function guardAgentCategory(category, publicUrl) {
+  const trimmed = category?.trim();
+  if (!trimmed) return { category: void 0, correctedFrom: null };
+  if ((trimmed === "\u535A\u5BA2" || trimmed === "\u5185\u5BB9\u7AD9") && hasStrongCommentUrlEvidence(publicUrl)) {
+    return { category: "\u8BC4\u8BBA", correctedFrom: trimmed };
+  }
+  return { category: trimmed, correctedFrom: null };
+}
+function classifyRelLinkType(relAttr) {
+  const tokens = (relAttr ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
+  if (tokens.includes("nofollow") || tokens.includes("ugc") || tokens.includes("sponsored")) {
+    return "nofollow";
+  }
+  return "dofollow";
+}
 function findOpeningTagEnd(html, startAfterTagName) {
   let quote2 = null;
   for (let i = startAfterTagName; i < html.length; i += 1) {
@@ -32148,6 +32271,16 @@ function withTimeout(work, timeoutMs, fallback) {
 function isTimeoutError(error40) {
   return error40 instanceof import_playwright_core.errors.TimeoutError;
 }
+function extractNormalizedHost(input) {
+  const trimmed = input.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(/^https?:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`);
+    return parsed.hostname.toLowerCase().replace(/^www\./u, "");
+  } catch {
+    return "";
+  }
+}
 function defaultScreenshotDir() {
   return dshCachePath("backlink-browser", "screenshots");
 }
@@ -32333,6 +32466,60 @@ var PlaywrightSession = class {
             return { kind: "page", page: ref, url: page.url(), title, text, truncated: truncated || report.truncated };
           }
           return await this.pageResult(page, ref, maxChars, command.selector);
+        }
+        case "inspectLinks": {
+          const { page, ref } = track(await this.requirePage(command.page));
+          const targetHost = extractNormalizedHost(command.targetUrl);
+          if (!targetHost) {
+            throw new BrowserError(`invalid targetUrl for inspectLinks: ${command.targetUrl}`, "BROWSER_ACTION_FAILED");
+          }
+          const matches = [];
+          const seen = /* @__PURE__ */ new Set();
+          for (const frame of page.frames()) {
+            let found = [];
+            try {
+              found = await frame.evaluate((hostToMatch) => {
+                const normalize = (h2) => h2.trim().toLowerCase().replace(/^www\./u, "");
+                const out = [];
+                for (const anchor of Array.from(document.querySelectorAll("a[href]"))) {
+                  const href = anchor.href || anchor.getAttribute("href") || "";
+                  if (!href) continue;
+                  try {
+                    const parsed = new URL(href, document.baseURI);
+                    const h2 = normalize(parsed.hostname);
+                    if (h2 === hostToMatch || h2.endsWith(`.${hostToMatch}`)) {
+                      out.push({
+                        href: parsed.toString(),
+                        text: (anchor.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 160),
+                        rel: (anchor.getAttribute("rel") ?? "").trim()
+                      });
+                    }
+                  } catch {
+                  }
+                }
+                return out;
+              }, targetHost);
+            } catch {
+            }
+            for (const entry of found) {
+              const key = `${entry.href}|${entry.rel}|${entry.text}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              matches.push({
+                href: entry.href,
+                text: entry.text,
+                rel: entry.rel,
+                linkType: classifyRelLinkType(entry.rel)
+              });
+            }
+          }
+          return {
+            kind: "links",
+            page: ref,
+            url: page.url(),
+            targetHost,
+            matches
+          };
         }
         case "click": {
           const { page } = track(await this.requirePage(command.page));
@@ -32881,8 +33068,28 @@ function toAnchor(value) {
     targetUrl: String(row.targetUrl)
   };
 }
+function toTaxonomy(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  const row = asRecord2(value);
+  if (!Array.isArray(row.categories)) return void 0;
+  const tagGroups = Array.isArray(row.tagGroups) ? row.tagGroups.map((entry) => {
+    const g = asRecord2(entry);
+    return {
+      key: str2(g.key),
+      label: str2(g.label),
+      exclusive: g.exclusive === true,
+      tags: Array.isArray(g.tags) ? g.tags.map(String) : []
+    };
+  }) : [];
+  return {
+    categories: row.categories.map(String),
+    canonicalCategories: Array.isArray(row.canonicalCategories) ? row.canonicalCategories.map(String) : row.categories.map(String),
+    tagGroups
+  };
+}
 function toDetail(value) {
   const website = asRecord2(value.website);
+  const taxonomy = toTaxonomy(value.taxonomy);
   return {
     batch: toBatchSummary(value.batch),
     website: {
@@ -32898,7 +33105,8 @@ function toDetail(value) {
       ...profileField(website, "pricingType")
     },
     anchors: Array.isArray(value.anchors) ? value.anchors.map(toAnchor) : [],
-    items: Array.isArray(value.items) ? value.items.map(toItem) : []
+    items: Array.isArray(value.items) ? value.items.map(toItem) : [],
+    ...taxonomy === void 0 ? {} : { taxonomy }
   };
 }
 function httpError(path, response, bodyText) {
@@ -33011,9 +33219,27 @@ var SupermanagerBatchSource = class {
         created: row.created === true
       };
     }) : [];
-    return { sourceId: toNumber(record2.sourceId), attached };
+    const replaced = Array.isArray(record2.replaced) ? record2.replaced.map(String) : void 0;
+    const dropped = Array.isArray(record2.dropped) ? record2.dropped.map(String) : void 0;
+    return {
+      sourceId: toNumber(record2.sourceId),
+      attached,
+      ...replaced === void 0 ? {} : { replaced },
+      ...dropped === void 0 ? {} : { dropped }
+    };
+  }
+  optionalResultMeta(result) {
+    return {
+      ...result.category === void 0 ? {} : { category: result.category },
+      ...result.classificationConfidence === void 0 ? {} : { classificationConfidence: result.classificationConfidence },
+      ...result.classificationReason === void 0 ? {} : { classificationReason: result.classificationReason },
+      ..."linkType" in result && result.linkType !== void 0 ? { linkType: result.linkType } : {},
+      ...result.paymentType === void 0 ? {} : { paymentType: result.paymentType },
+      ...result.discoveredSubmitUrl === void 0 ? {} : { discoveredSubmitUrl: result.discoveredSubmitUrl }
+    };
   }
   resultPayload(result) {
+    const meta = this.optionalResultMeta(result);
     switch (result.status) {
       case "live":
         return {
@@ -33021,7 +33247,8 @@ var SupermanagerBatchSource = class {
           publicUrl: result.publicUrl,
           anchorText: result.anchorText,
           targetUrl: result.targetUrl,
-          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence },
+          ...meta
         };
       case "submitted":
         return {
@@ -33029,17 +33256,19 @@ var SupermanagerBatchSource = class {
           ...result.publicUrl === void 0 ? {} : { publicUrl: result.publicUrl },
           anchorText: result.anchorText,
           targetUrl: result.targetUrl,
-          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence },
+          ...meta
         };
       case "failed":
         return {
           status: "failed",
           failureMode: result.failureMode,
           failureReason: result.failureReason,
-          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence },
+          ...meta
         };
       case "skipped":
-        return { status: "skipped", skipReason: result.skipReason };
+        return { status: "skipped", skipReason: result.skipReason, ...meta };
     }
   }
   async requestJson(path, init, signal) {
@@ -33333,6 +33562,146 @@ var ConfigStore = class {
   }
 };
 
+// src/item-tracker.ts
+function normalizeHost(raw) {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(/^https?:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`);
+    return parsed.hostname.toLowerCase().replace(/^www\./u, "");
+  } catch {
+    return trimmed.replace(/^www\./u, "");
+  }
+}
+function extractHostsFromHtmlOrText(text) {
+  const hosts = /* @__PURE__ */ new Set();
+  const urlMatches = text.match(/https?:\/\/[^\s"'<>)]+/giu) ?? [];
+  for (const raw of urlMatches) {
+    const host = normalizeHost(raw);
+    if (host) hosts.add(host);
+  }
+  return [...hosts];
+}
+var ItemRunTracker = class {
+  itemsById = /* @__PURE__ */ new Map();
+  signalsByHost = /* @__PURE__ */ new Map();
+  registerItems(items) {
+    for (const item of items) {
+      const sourceHost = normalizeHost(item.sourceHost);
+      this.itemsById.set(item.id, {
+        itemId: item.id,
+        sourceId: item.sourceId,
+        sourceHost
+      });
+    }
+  }
+  getItem(itemId) {
+    return this.itemsById.get(itemId);
+  }
+  touchHost(host) {
+    const clean = normalizeHost(host);
+    if (!clean) return void 0;
+    let entry = this.signalsByHost.get(clean);
+    if (!entry) {
+      entry = { usedBadge: false, usedMailbox: false };
+      this.signalsByHost.set(clean, entry);
+    }
+    return entry;
+  }
+  recordBadgeHtml(html) {
+    for (const host of extractHostsFromHtmlOrText(html)) {
+      const entry = this.touchHost(host);
+      if (entry) entry.usedBadge = true;
+    }
+  }
+  recordVerificationMail(from2, link) {
+    const fromDomainMatch = /@([a-z0-9.-]+\.[a-z]{2,})/iu.exec(from2);
+    if (fromDomainMatch?.[1]) {
+      const entry = this.touchHost(fromDomainMatch[1]);
+      if (entry) entry.usedMailbox = true;
+    }
+    if (link) {
+      const entry = this.touchHost(link);
+      if (entry) entry.usedMailbox = true;
+    }
+  }
+  recordDetectedLinkType(pageUrl, linkType) {
+    const entry = this.touchHost(pageUrl);
+    if (entry) entry.detectedLinkType = linkType;
+  }
+  getSignalsForItem(itemId) {
+    const ref = this.itemsById.get(itemId);
+    if (!ref) return void 0;
+    const direct = this.signalsByHost.get(ref.sourceHost);
+    if (direct) return direct;
+    const parts = ref.sourceHost.split(".");
+    if (parts.length > 2) {
+      return this.signalsByHost.get(parts.slice(-2).join("."));
+    }
+    return void 0;
+  }
+  /**
+   * Enrich an outgoing `BacklinkItemResult` with deterministic browser/tool
+   * signals (e.g. measured `linkType`, inferred `paymentType: 'exchange'`).
+   */
+  enrichResult(itemId, result) {
+    const signals = this.getSignalsForItem(itemId);
+    if (!signals) return result;
+    if (result.status === "live" || result.status === "submitted") {
+      return {
+        ...result,
+        ...result.linkType === void 0 && signals.detectedLinkType !== void 0 ? { linkType: signals.detectedLinkType } : {},
+        ...result.paymentType === void 0 && signals.usedBadge ? { paymentType: "exchange" } : {}
+      };
+    }
+    return result;
+  }
+  /**
+   * Derive deterministic controlled Agent tags from the finalized item result
+   * and recorded runtime tool signals.
+   */
+  deriveDeterministicTags(itemId, result) {
+    const signals = this.getSignalsForItem(itemId);
+    const raw = [];
+    if (result.status === "live" || result.status === "submitted") {
+      raw.push(result.status === "live" ? "\u5373\u65F6\u4E0A\u7EBF" : "\u9700\u5BA1\u6838");
+      raw.push("\u53EF\u590D\u7528");
+      if (result.paymentType === "paid") {
+        raw.push("\u4ED8\u8D39");
+      } else {
+        raw.push("\u514D\u8D39");
+        raw.push(signals?.usedBadge || result.paymentType === "exchange" ? "\u8981\u5FBD\u7AE0" : "\u514D\u5FBD\u7AE0");
+      }
+      if (result.linkType) {
+        raw.push(result.linkType);
+      }
+      if (signals?.usedMailbox) {
+        raw.push("\u90AE\u7BB1\u6CE8\u518C");
+      }
+    } else if (result.status === "skipped") {
+      if (result.paymentType === "paid" || /付费|收费|paywall|paid\s+only/iu.test(result.skipReason)) {
+        raw.push("\u4ED8\u8D39");
+      }
+      if (/只认证不添加|反链|徽章|徽标|badge/iu.test(result.skipReason) || signals?.usedBadge) {
+        raw.push("\u8981\u5FBD\u7AE0");
+      }
+      if (/死链|停服|已下线|404|503|无法访问|证书错误/iu.test(result.skipReason)) {
+        raw.push("\u6B7B\u94FE\u5931\u6548");
+      }
+      if (/评论区延迟加载探测后仍不存在|无评论区|无提交入口|关闭评论|无可用入口|无途径携带目标链接/iu.test(result.skipReason)) {
+        raw.push("\u65E0\u53EF\u7528\u5165\u53E3");
+      }
+    } else if (result.status === "failed") {
+      const combined = `${result.failureReason} ${result.evidence ?? ""}`;
+      if (/cloudflare|turnstile|cf\s*盾|有盾/iu.test(combined)) raw.push("\u6709\u76FE");
+      if (/captcha|recaptcha|hcaptcha|验证码|人机验证/iu.test(combined)) raw.push("\u5E26\u9A8C\u8BC1\u7801");
+      if (/谷歌会话|google\s*oauth|google\s*登录/iu.test(combined)) raw.push("\u8C37\u6B4C\u767B\u5F55");
+      if (signals?.usedBadge) raw.push("\u8981\u5FBD\u7AE0");
+    }
+    return normalizeControlledAgentTags(raw).canonical;
+  }
+};
+
 // src/lease-keeper.ts
 var LeaseKeeper = class {
   constructor(resolveProvider3, options = {}) {
@@ -33458,6 +33827,7 @@ var BACKLINKS_ACTIONS = [
 var BROWSER_ACTIONS = [
   "navigate",
   "snapshot",
+  "inspectLinks",
   "click",
   "fill",
   "select",
@@ -33491,17 +33861,56 @@ function readOptionalString(args, field) {
   }
   return value;
 }
+function readOptionalConfidence(args) {
+  const raw = readOptionalString(args, "classificationConfidence")?.trim();
+  if (!raw) return void 0;
+  if (raw === "high" || raw === "medium" || raw === "low") return raw;
+  throw new Error("backlinks classificationConfidence must be high, medium, or low.");
+}
+function readOptionalLinkType(args) {
+  const raw = readOptionalString(args, "linkType")?.trim().toLowerCase();
+  if (!raw) return void 0;
+  if (raw === "dofollow" || raw === "nofollow") return raw;
+  throw new Error("backlinks linkType must be dofollow or nofollow.");
+}
+function readOptionalPaymentType(args) {
+  const raw = readOptionalString(args, "paymentType")?.trim().toLowerCase();
+  if (!raw) return void 0;
+  if (raw === "free" || raw === "paid" || raw === "exchange") return raw;
+  throw new Error("backlinks paymentType must be free, paid, or exchange.");
+}
 function parseItemResult(args) {
   const evidence = readOptionalString(args, "evidence");
+  const rawCategory = readOptionalString(args, "category")?.trim();
+  const classificationConfidence = readOptionalConfidence(args);
+  const classificationReason = readOptionalString(args, "classificationReason")?.trim();
+  const paymentType = readOptionalPaymentType(args);
+  const discoveredSubmitUrl = readOptionalString(args, "discoveredSubmitUrl")?.trim();
+  const buildMeta = (publicUrl, includeLinkType) => {
+    const guarded = guardAgentCategory(rawCategory, publicUrl);
+    const linkType = includeLinkType ? readOptionalLinkType(args) : void 0;
+    const reason = guarded.correctedFrom ? `\u516C\u5F00\u94FE\u63A5\u547D\u4E2D\u8BC4\u8BBA\u951A\u70B9\uFF0C\u7531\u300C${guarded.correctedFrom}\u300D\u81EA\u52A8\u7EA0\u504F\u4E3A\u300C${guarded.category}\u300D` : classificationReason;
+    return {
+      ...guarded.category === void 0 ? {} : { category: guarded.category },
+      ...classificationConfidence === void 0 ? {} : { classificationConfidence },
+      ...reason === void 0 ? {} : { classificationReason: reason },
+      ...linkType === void 0 ? {} : { linkType },
+      ...paymentType === void 0 ? {} : { paymentType },
+      ...discoveredSubmitUrl === void 0 ? {} : { discoveredSubmitUrl }
+    };
+  };
   switch (args.status) {
-    case "live":
+    case "live": {
+      const publicUrl = readNonEmpty(args, "publicUrl");
       return {
         status: "live",
-        publicUrl: readNonEmpty(args, "publicUrl"),
+        publicUrl,
         anchorText: readNonEmpty(args, "anchorText"),
         targetUrl: readNonEmpty(args, "targetUrl"),
-        ...evidence === void 0 ? {} : { evidence }
+        ...evidence === void 0 ? {} : { evidence },
+        ...buildMeta(publicUrl, true)
       };
+    }
     case "submitted": {
       const publicUrl = readOptionalString(args, "publicUrl");
       return {
@@ -33509,7 +33918,8 @@ function parseItemResult(args) {
         ...publicUrl === void 0 ? {} : { publicUrl },
         anchorText: readNonEmpty(args, "anchorText"),
         targetUrl: readNonEmpty(args, "targetUrl"),
-        ...evidence === void 0 ? {} : { evidence }
+        ...evidence === void 0 ? {} : { evidence },
+        ...buildMeta(publicUrl, true)
       };
     }
     case "failed": {
@@ -33521,11 +33931,16 @@ function parseItemResult(args) {
         status: "failed",
         failureMode,
         failureReason: readNonEmpty(args, "failureReason"),
-        ...evidence === void 0 ? {} : { evidence }
+        ...evidence === void 0 ? {} : { evidence },
+        ...buildMeta(void 0, false)
       };
     }
     case "skipped":
-      return { status: "skipped", skipReason: readNonEmpty(args, "skipReason") };
+      return {
+        status: "skipped",
+        skipReason: readNonEmpty(args, "skipReason"),
+        ...buildMeta(void 0, false)
+      };
     default:
       throw new Error("backlinks item_result requires status live, submitted, failed, or skipped.");
   }
@@ -33562,6 +33977,7 @@ async function executeBacklinksAction(args, deps, signal) {
     case "batch_get": {
       assertBatchSourceReady(deps.batchSource);
       const detail = await deps.batchSource.getBatch(readId(args, "batchId"), signal);
+      deps.itemTracker?.registerItems(detail.items);
       summary = `${detail.batch.name}: ${detail.items.length} item(s)`;
       data = detail;
       break;
@@ -33571,6 +33987,7 @@ async function executeBacklinksAction(args, deps, signal) {
       const batchId = readId(args, "batchId");
       const itemIds = Array.isArray(args.itemIds) ? args.itemIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0) : void 0;
       const claim = await deps.batchSource.claim(batchId, itemIds, signal);
+      deps.itemTracker?.registerItems(claim.items);
       deps.leaseKeeper.track({
         leaseId: claim.leaseId,
         batchId,
@@ -33600,17 +34017,36 @@ async function executeBacklinksAction(args, deps, signal) {
     }
     case "item_result": {
       assertBatchSourceReady(deps.batchSource);
-      const result = parseItemResult(args);
-      const outcome = await deps.batchSource.reportItemResult(readId(args, "itemId"), result, signal);
-      summary = `item ${outcome.itemStatus}`;
-      data = outcome;
+      const itemId = readId(args, "itemId");
+      const parsed = parseItemResult(args);
+      const enriched = deps.itemTracker ? deps.itemTracker.enrichResult(itemId, parsed) : parsed;
+      const outcome = await deps.batchSource.reportItemResult(itemId, enriched, signal);
+      const tracked = deps.itemTracker?.getItem(itemId);
+      const autoTags = deps.itemTracker ? deps.itemTracker.deriveDeterministicTags(itemId, enriched) : [];
+      let autoTagged = [];
+      if (tracked && autoTags.length > 0 && args.autoTag !== false) {
+        try {
+          await deps.batchSource.tagSource(tracked.sourceId, autoTags, signal);
+          autoTagged = autoTags;
+        } catch {
+        }
+      }
+      summary = `item ${outcome.itemStatus}` + (enriched.category ? ` [${enriched.category}]` : "") + (autoTagged.length > 0 ? ` \xB7 auto-tags: ${autoTagged.join(", ")}` : "");
+      data = {
+        ...outcome,
+        ...enriched.category ? { category: enriched.category } : {},
+        ..."linkType" in enriched && enriched.linkType ? { linkType: enriched.linkType } : {},
+        ...autoTagged.length > 0 ? { autoTags: autoTagged } : {}
+      };
       break;
     }
     case "badge_add": {
       assertBatchSourceReady(deps.batchSource);
+      const normalizedHtml = enforceNofollowOnAnchors(readNonEmpty(args, "html"));
+      deps.itemTracker?.recordBadgeHtml(normalizedHtml);
       const badge = {
         name: readNonEmpty(args, "name"),
-        html: enforceNofollowOnAnchors(readNonEmpty(args, "html")),
+        html: normalizedHtml,
         ...args.isActive === void 0 ? {} : { isActive: args.isActive !== false }
       };
       const outcome = await deps.batchSource.addBadge(readId(args, "websiteId"), badge, signal);
@@ -33635,11 +34071,17 @@ async function executeBacklinksAction(args, deps, signal) {
       if (!Array.isArray(names) || names.length === 0 || names.length > 10 || names.some((name) => typeof name !== "string" || name.trim().length === 0 || name.trim().length > 100)) {
         throw new Error("backlinks source_tags requires a tags array of 1-10 non-empty names.");
       }
-      const unique = [...new Set(names.map((name) => name.trim()))];
+      const { canonical, dropped } = normalizeControlledAgentTags(names);
       const sourceId = readId(args, "sourceId");
-      const outcome = await deps.batchSource.tagSource(sourceId, unique, signal);
-      summary = `tags ${unique.join(", ")} attached to source ${sourceId}`;
-      data = outcome;
+      if (canonical.length === 0) {
+        summary = `no controlled tags recognized (dropped: ${dropped.join(", ")})`;
+        data = { sourceId, attached: [], replaced: [], dropped };
+        break;
+      }
+      const outcome = await deps.batchSource.tagSource(sourceId, canonical, signal);
+      const allDropped = [.../* @__PURE__ */ new Set([...outcome.dropped ?? [], ...dropped])];
+      summary = `tags ${canonical.join(", ")} attached to source ${sourceId}` + (outcome.replaced && outcome.replaced.length > 0 ? ` (replaced: ${outcome.replaced.join(", ")})` : "") + (allDropped.length > 0 ? ` (dropped: ${allDropped.join(", ")})` : "");
+      data = { ...outcome, ...allDropped.length > 0 ? { dropped: allDropped } : {} };
       break;
     }
     case "mailbox_create": {
@@ -33675,6 +34117,9 @@ async function executeBacklinksAction(args, deps, signal) {
         },
         signal
       );
+      if (mail !== null) {
+        deps.itemTracker?.recordVerificationMail(mail.from, mail.link);
+      }
       summary = mail === null ? "no matching mail before timeout" : mail.subject || "mail received";
       data = mail ?? { timedOut: true };
       break;
@@ -33766,6 +34211,11 @@ function parseBrowserArgs(args) {
         ...format === void 0 ? {} : { format }
       });
     }
+    case "inspectLinks": {
+      const targetUrl = readBrowserNonEmpty(args.targetUrl, "targetUrl") ?? readBrowserNonEmpty(args.url, "url");
+      if (targetUrl === void 0) throw new Error("backlink_browser inspectLinks requires targetUrl (or url).");
+      return addressed({ kind: "inspectLinks", targetUrl });
+    }
     case "click":
       if (selector === void 0) throw new Error("backlink_browser click requires a selector.");
       return addressed({ kind: "click", selector });
@@ -33819,6 +34269,16 @@ ${result.url}` + (result.stillLoading === true ? "\n(still loading: the page is 
 
 ${body}`;
     }
+    case "links": {
+      if (result.matches.length === 0) {
+        return `[page ${result.page}] ${result.url}
+No clickable <a href> matching ${result.targetHost} found.`;
+      }
+      const lines = result.matches.map((m2, idx) => `#${idx + 1} [${m2.linkType}] rel="${m2.rel}" text="${m2.text}" href=${m2.href}`);
+      return `[page ${result.page}] ${result.url}
+Matched ${result.matches.length} link(s) for ${result.targetHost}:
+${lines.join("\n")}`;
+    }
     case "acked":
       return result.notice === void 0 ? "ok" : `ok \u2014 ${result.notice}`;
     case "screenshot":
@@ -33831,9 +34291,10 @@ function isSessionGone2(error40) {
   return error40.code === "BROWSER_SESSION_CLOSED" || error40.message.includes("has been closed");
 }
 var BrowserController = class {
-  constructor(resolveProvider3, maxOutputChars = 6e4) {
+  constructor(resolveProvider3, maxOutputChars = 6e4, onResult) {
     this.resolveProvider = resolveProvider3;
     this.maxOutputChars = maxOutputChars;
+    this.onResult = onResult;
   }
   session = null;
   opening = null;
@@ -33900,6 +34361,7 @@ var BrowserController = class {
     }
     const bounded = command.kind === "navigate" || command.kind === "snapshot" ? { ...command, maxChars: this.maxOutputChars } : command;
     const result = await this.dispatch(bounded, signal);
+    this.onResult?.(result);
     return { text: formatBrowserOutput(result, this.maxOutputChars), result };
   }
   async close() {
@@ -33955,7 +34417,13 @@ function createBacklinksMcpServer(options) {
     () => batchSource,
     options.leaseHeartbeatIntervalMs === void 0 ? {} : { intervalMs: options.leaseHeartbeatIntervalMs }
   );
-  const browserController = new BrowserController(resolveBrowserProvider);
+  const itemTracker = new ItemRunTracker();
+  const browserController = new BrowserController(resolveBrowserProvider, 6e4, (result) => {
+    if (result.kind === "links" && result.matches.length > 0) {
+      const preferred = result.matches.some((m2) => m2.linkType === "dofollow") ? "dofollow" : "nofollow";
+      itemTracker.recordDetectedLinkType(result.url, preferred);
+    }
+  });
   const mcpServer = new McpServer(
     {
       name: "dsh-backlinks",
@@ -34082,11 +34550,17 @@ function createBacklinksMcpServer(options) {
         anchorText: external_exports.string().optional().describe("Anchor text used (live/submitted)."),
         targetUrl: external_exports.string().optional().describe("Target URL used (live/submitted)."),
         evidence: external_exports.string().optional().describe("One-line evidence note stored with the result."),
+        category: external_exports.enum(CANONICAL_BACKLINK_CATEGORIES).optional().describe(`Placement-mechanism category (${CANONICAL_BACKLINK_CATEGORIES.join(" / ")}). Pass on every live/submitted item; optional on failed/skipped when observed.`),
+        classificationConfidence: external_exports.enum(["high", "medium", "low"]).optional().describe("Confidence for category: high on verified live/submitted placements (allows correcting non-manual legacy category)."),
+        classificationReason: external_exports.string().optional().describe("Short Chinese rationale for the chosen placement category."),
+        linkType: external_exports.enum(["dofollow", "nofollow"]).optional().describe("Measured rel attribute on live public page (auto-filled when backlink_browser inspectLinks was run)."),
+        paymentType: external_exports.enum(["free", "paid", "exchange"]).optional().describe("Observed payment model (free, paid, or exchange)."),
+        discoveredSubmitUrl: external_exports.string().optional().describe("Real submission entry URL discovered during publishing (fills empty submit_url)."),
         failureMode: external_exports.enum(["retryable", "manual_required"]).optional().describe("failed classification: retryable or manual_required."),
         failureReason: external_exports.string().optional().describe("Why the item failed."),
         skipReason: external_exports.string().optional().describe("Why the item is skipped."),
         name: external_exports.string().optional().describe("Badge name for badge_add."),
-        tags: external_exports.array(external_exports.string()).optional().describe('source_tags: 1-10 tag names to attach to the target site, e.g. ["\u53EF\u590D\u7528", "\u514D\u5FBD\u7AE0"].'),
+        tags: external_exports.array(external_exports.string()).optional().describe(`source_tags: 1-10 controlled Agent tag names (${CONTROLLED_AGENT_TAGS.join(", ")}). Exclusive groups auto-replace conflicting tags; freeform error sentences are dropped.`),
         html: external_exports.string().optional().describe('Badge HTML for badge_add (all <a> tags are automatically forced to pure rel="nofollow").'),
         isActive: external_exports.boolean().optional().describe("Activate the badge immediately (default true)."),
         localPart: external_exports.string().optional().describe("Mailbox local part for mailbox_create."),
@@ -34101,7 +34575,7 @@ function createBacklinksMcpServer(options) {
       try {
         const out = await executeBacklinksAction(
           args,
-          { batchSource, mailbox, leaseKeeper },
+          { batchSource, mailbox, leaseKeeper, itemTracker },
           extra2.signal
         );
         return {
@@ -34121,6 +34595,7 @@ function createBacklinksMcpServer(options) {
         action: external_exports.enum(BROWSER_ACTIONS).describe(`One of ${BROWSER_ACTIONS.join(", ")}.`),
         page: external_exports.string().optional().describe('Tab ref (e.g. "p1" or domain group name). Pass on EVERY command while working a tab in parallel.'),
         url: external_exports.string().optional().describe("Absolute http(s) URL for navigate; target URL substring/exact match for waitFor."),
+        targetUrl: external_exports.string().optional().describe("Promoted website URL or hostname for inspectLinks (verifies clickable <a href> and extracts dofollow/nofollow rel)."),
         selector: external_exports.string().optional().describe("Element addressing: role:<role>|<name>, label:<text>, placeholder:<text>, text:<text>, bare CSS, optionally prefixed frame(<iframe css>)>>; click also accepts xy:<x>,<y>."),
         format: external_exports.enum(["text", "aria", "interactive"]).optional().describe("Snapshot format: text, aria (roles & names), or interactive (icon-only sign-in candidates, iframes, background images, and click coordinates)."),
         value: external_exports.string().optional().describe("Value for fill; option value for select."),

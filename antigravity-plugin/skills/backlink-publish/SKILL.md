@@ -26,7 +26,7 @@ description: >-
   - 支持 `action`：`batch_list`、`batch_get`、`batch_claim`、`lease_heartbeat`、`lease_release`、`item_result`、`badge_add`、`badge_remove`、`source_tags`、`mailbox_create`、`mail_wait`。
   - **自动租约保活**：一旦 `batch_claim` 成功，MCP Server 进程会在后台每 25 秒自动发送心跳续租，直到 `lease_release`（你在串行循环中也可每 1–2 条调一次 `lease_heartbeat` 校验租约活性）。
 - **独立持久化外链 Chrome 工具**：`ServerName: "dsh-backlinks_backlinks"`, `ToolName: "backlink_browser"`
-  - 支持 `action`：`navigate`、`snapshot`（`format`: `"text"` | `"aria"` | `"interactive"`）、`click`、`fill`、`select`、`press`、`upload`、`screenshot`、`waitFor`、`closePage`、`bringToFront`、`closeBrowser`。
+  - 支持 `action`：`navigate`、`snapshot`（`format`: `"text"` | `"aria"` | `"interactive"`）、`inspectLinks`（传 `targetUrl` 核验可点击 `<a href>` 并自动提取 `dofollow`/`nofollow`）、`click`、`fill`、`select`、`press`、`upload`、`screenshot`、`waitFor`、`closePage`、`bringToFront`、`closeBrowser`。
   - **工具边界**：外链批次发布与谷歌会话检查**必须使用 `backlink_browser`**（使用独立持久 Profile，默认离屏静默运行，绝不抢占用户日常个人 Chrome 窗口），不要调用 `browser-use` 或内置 `browser` 子代理。
 - **可视化控制台（常驻右侧 `+ -> 🧩 Plugins -> 外链批次控制台`）**：当用户想打开可视化面板查看批次或填写 Supermanager / Cloud-mail 令牌时，在回复中直接给出可一键展开右侧面板的胶囊链接 **`[外链批次控制台](sidecar://dsh-backlinks/backlinks_console/)`**（或同时调用 `ToolName: "open_backlinks_console"`）。
 
@@ -56,7 +56,7 @@ description: >-
    - 若消息未携带 `[控制台已确认参数]`，使用**一次 `ask_question` 工具调用**同时向用户确认以下 4 个问题（减少来回轮次）：
      1. **发布范围**：`["(Recommended) 仅待发布与可重试条目", "全部未完成条目"]`（如用户想手选特定域名，可在自定义项输入）；
      2. **执行模式**：
-        - `"(Recommended) 智能匹配（仅发布匹配六类剧本的站点，未知类型自动跳过）"`
+        - `"(Recommended) 智能匹配（仅发布匹配八类剧本的站点，未知类型自动跳过）"`
         - `"全部尝试（已知类型走剧本提速，未知类型走通用主循环尝试发布）"`
      3. **停靠模式（决定批次结束后外链浏览器的去留）**：
         - `"(Recommended) 保留停靠页（关闭工作标签，保留最多 3 张人工介入停靠页待命）"`
@@ -94,7 +94,16 @@ description: >-
 
 2. **选择 Playbook 与延迟加载勘察**：
    - 优先打开 `submitUrl`（为空则打开 `sourceUrl`）：`backlink_browser` `{ action: "navigate", url: ... }` + `{ action: "snapshot", format: "aria" }`。
-   - 按实貌匹配六类剧本（目录/导航、博客评论、论坛、内容站、游戏站、工具站）。`智能匹配` 模式下六类均不匹配才回写 `skipped`（`"类型不识别，智能匹配模式下跳过"`）；`全部尝试` 模式下走通用主循环。
+   - 按**实际留链方式**匹配八类剧本（优先级从高到低，严禁按站点行业误判）：
+     1. **`评论`**：文章/博客/产品页下方评论区留链（只要走评论区，哪怕对方是博客/游戏站也归 `评论`）；
+     2. **`导航站`**：提交网站/工具/产品表单入目录或 Launch 列表（含 AI 工具目录、Product Hunt、目录 Google Form/Typeform）；
+     3. **`论坛`**：论坛/社区/问答站发帖、回帖、签名档（Discourse/XenForo/Reddit/Wix Group）；
+     4. **`博客`**：注册/投稿发布独立文章或建子博（Medium/Dev.to/Substack，严禁与评论混淆）；
+     5. **`个人主页`**：个人资料页/Bio/名片/代码仓主页留链（GitHub/Behance/Linktree/About.me/`/@user`/`/profile/`）；
+     6. **`游戏站`**：游戏提交平台/游戏目录（itch.io/GameJolt/Newgrounds，需交游戏页与素材）；
+     7. **`工具站`**：在线检测/分析/沙盒工具输入域名自动生成公开报告/演示页（drchecker/freeseotesting/codepen）；
+     8. **`内容站`**：公开文档/Wiki/书签收藏/幻灯片/看板/媒体合集（Notion/Pearltrees/Diigo/SlideShare）。
+   - `智能匹配` 模式下八类均不匹配才回写 `skipped`（`"类型不识别，智能匹配模式下跳过"`）；`全部尝试` 模式下走通用主循环。
    - **懒加载探测硬纪律**：判“无评论区/无入口”前必须依次走完：`waitFor` 常见锚点（`#comments`/`#respond`/`[id*='comment']`/`iframe`）或等待 3–5 秒 → `press` `End` 滚到底部再 `snapshot` → 点击 `Load comments` 类按钮再 `snapshot` → 用 `frame(<iframe css>)>>` 进入 iframe → 兜底 `navigate` 到 `URL#comments`。全走完仍无才回写 `skipped`（固定措辞：`"评论区延迟加载探测后仍不存在"`）。
 
 3. **语义寻址**：
@@ -110,9 +119,13 @@ description: >-
    - 优先使用批次 `website` 中的提交资料包（`shortDescription`/`longDescription`/`logoUrl`/`screenshotUrl`/`keyFeatures`/`pricingType`）与 `anchors` 列表中的第一个有效项。
    - 有 Website 字段填字段、正文不带链；**`contenteditable` 富文本框/带工具栏严禁直接输入 `<a>` 源码（会被转义成纯文本），必须先输观点句、选中锚文本、点工具栏链接按钮填 `targetUrl`**；真纯文本框才直写 `<a href="targetUrl">anchorText</a>`；BBCode 用 `[url=targetUrl]anchorText[/url]`。一段只嵌 1 个链接。
 
-6. **核验、回写（`item_result`）与自动打标（`source_tags`）**：
-   - 提交后 `navigate` 到公开非预览页面 + `snapshot`（`format: "aria"`），确认出现 `role:link` 可点击链接才回写 `live`（裸文本 URL 或被转义的 `<a href=...>` 不算；被转义回写 `failed + manual_required`，绝不重发）。明确提示待审核回写 `submitted`。
-   - 调用 `item_result` 后**立即调用 `source_tags`**（`sourceId` 取条目 `sourceId`，`tags` 按实测多选：`免徽章`、`要徽章`、`可复用`、`有盾`、`付费`）。
+6. **核验、精准分类回写（`item_result`）与受控打标（`source_tags`）**：
+   - 提交后 `navigate` 到公开非预览页面，**优先调用 `backlink_browser` `{ action: "inspectLinks", targetUrl }`（并辅以 `snapshot` `format: "aria"`）**：确认存在匹配我方的可点击 `<a href>` 链接才回写 `live`，并拿到实测 `linkType`（`dofollow`/`nofollow`）；裸文本 URL 或被转义的 `<a href=...>` 不算（被转义回写 `failed + manual_required`，绝不重发）。明确提示待审核回写 `submitted`。
+   - **调用 `item_result` 时必须传精准分类与元数据**：
+     - `live`/`submitted` **必填** `category`（上述 8 类之一，严格按实际留链方式）、`classificationConfidence: "high"`、`classificationReason`（一句中文依据）；
+     - 同步传入 `linkType`（`live` 实测的 `dofollow`/`nofollow`，若跑过 `inspectLinks` 插件也会自动补全）、`paymentType`（`free`/`paid`/`exchange`）、`discoveredSubmitUrl`（原 `submitUrl` 为空且本次发现了真实提交页 URL 时传入）；
+     - `failed`/`skipped` 若已明确识别站点形态，也可传入 `category`（服务端仅在原分类为空时补填）与 `paymentType`。
+   - **受控标签（`source_tags`）**：`item_result` 会由插件自动补齐确定性标签（`即时上线`/`需审核`、`可复用`、`免徽章`/`要徽章`、`免费`/`付费`、`dofollow`/`nofollow`、`邮箱注册`）；随后仅需调用 `source_tags` 补充插件无法自动感知的受控特征标签（严格限定从 6 组受控词表取值：`免登录` / `谷歌登录` / `需人工登录` / `有盾` / `带验证码` / `表单直填Website` / `正文嵌链` / `死链失效` / `无可用入口`，**严禁自造报错短语当标签**，同互斥组新标签会自动替换旧冲突标签）。
 
 7. **互换徽标（Reciprocal Badge · 强制 `rel="nofollow"` 与反链认证开关）**：
    - **`<a>` 标签强制纯 `rel="nofollow"`（双重保障）**：无论哪种反链认证模式，提取对方徽标 HTML 回填给 `badge_add` 时，**必须把所有 `<a ...>` 标签的 `rel` 属性强制统一为纯 `rel="nofollow"`**（不保留 `noopener`、`noreferrer` 或 `dofollow`；MCP 工具层与 Supermanager 接口层亦会自动强制改写）。
@@ -129,17 +142,19 @@ description: >-
 
 ---
 
-## 参考规范与六类站点手册
+## 参考规范与八类站点手册
 
 - 核心规范：
   - [谷歌会话与登录决策树](references/google-session.md)
   - [状态模型与回写映射](references/status-model.md)
   - [频控、授权与安全边界](references/safety.md)
   - [什么算“已发布”（live 证据标准）](references/evidence.md)
-- 六类站点操作剧本：
-  - [目录站 / 导航站](references/playbooks/playbook-directory.md)
-  - [博客评论](references/playbooks/playbook-blog.md)
-  - [论坛](references/playbooks/playbook-forum.md)
-  - [内容站 / Web2.0 投稿](references/playbooks/playbook-article.md)
-  - [游戏站](references/playbooks/playbook-gaming.md)
-  - [工具站 / AI 工具目录](references/playbooks/playbook-tools.md)
+- 八类站点操作剧本（按实际留链方式匹配）：
+  - [评论留链（评论）](references/playbooks/playbook-comment.md)
+  - [目录站 / 导航站 / AI 工具目录（导航站）](references/playbooks/playbook-directory.md)
+  - [论坛（论坛）](references/playbooks/playbook-forum.md)
+  - [独立博客发文 / 专栏投稿（博客）](references/playbooks/playbook-blog.md)
+  - [个人主页 / Profile Bio（个人主页）](references/playbooks/playbook-profile.md)
+  - [游戏站（游戏站）](references/playbooks/playbook-gaming.md)
+  - [在线检测 / 沙盒工具站（工具站）](references/playbooks/playbook-tools.md)
+  - [内容站 / 公开文档、书签与媒体合集（内容站）](references/playbooks/playbook-article.md)

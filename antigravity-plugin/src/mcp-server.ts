@@ -14,8 +14,13 @@ import { PlaywrightBrowserProvider } from '../../src/host/browser-playwright/pro
 import type { BrowserAutomationProvider } from '../../src/host/browser/types.ts'
 import { CloudMailMailbox } from '../../src/host/cloud-mail/provider.ts'
 import { SupermanagerBatchSource } from '../../src/host/supermanager/provider.ts'
-import type { BacklinkBatchSummary } from '../../src/shared/backlinks-types.ts'
+import {
+  CANONICAL_BACKLINK_CATEGORIES,
+  CONTROLLED_AGENT_TAGS,
+  type BacklinkBatchSummary,
+} from '../../src/shared/backlinks-types.ts'
 import { ConfigStore, type PublicSettingsSummary } from './config-store.ts'
+import { ItemRunTracker } from './item-tracker.ts'
 import { LeaseKeeper, type TrackedLeaseSnapshot } from './lease-keeper.ts'
 import { resolvePluginDataRoot } from './shims/dsh-home-paths.ts'
 import {
@@ -110,7 +115,13 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
       ? {}
       : { intervalMs: options.leaseHeartbeatIntervalMs },
   )
-  const browserController = new BrowserController(resolveBrowserProvider)
+  const itemTracker = new ItemRunTracker()
+  const browserController = new BrowserController(resolveBrowserProvider, 60_000, (result) => {
+    if (result.kind === 'links' && result.matches.length > 0) {
+      const preferred = result.matches.some(m => m.linkType === 'dofollow') ? 'dofollow' : 'nofollow'
+      itemTracker.recordDetectedLinkType(result.url, preferred)
+    }
+  })
 
   const mcpServer = new McpServer(
     {
@@ -268,6 +279,30 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
         anchorText: z.string().optional().describe('Anchor text used (live/submitted).'),
         targetUrl: z.string().optional().describe('Target URL used (live/submitted).'),
         evidence: z.string().optional().describe('One-line evidence note stored with the result.'),
+        category: z
+          .enum(CANONICAL_BACKLINK_CATEGORIES)
+          .optional()
+          .describe(`Placement-mechanism category (${CANONICAL_BACKLINK_CATEGORIES.join(' / ')}). Pass on every live/submitted item; optional on failed/skipped when observed.`),
+        classificationConfidence: z
+          .enum(['high', 'medium', 'low'])
+          .optional()
+          .describe('Confidence for category: high on verified live/submitted placements (allows correcting non-manual legacy category).'),
+        classificationReason: z
+          .string()
+          .optional()
+          .describe('Short Chinese rationale for the chosen placement category.'),
+        linkType: z
+          .enum(['dofollow', 'nofollow'])
+          .optional()
+          .describe('Measured rel attribute on live public page (auto-filled when backlink_browser inspectLinks was run).'),
+        paymentType: z
+          .enum(['free', 'paid', 'exchange'])
+          .optional()
+          .describe('Observed payment model (free, paid, or exchange).'),
+        discoveredSubmitUrl: z
+          .string()
+          .optional()
+          .describe('Real submission entry URL discovered during publishing (fills empty submit_url).'),
         failureMode: z
           .enum(['retryable', 'manual_required'])
           .optional()
@@ -278,7 +313,7 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
         tags: z
           .array(z.string())
           .optional()
-          .describe('source_tags: 1-10 tag names to attach to the target site, e.g. ["可复用", "免徽章"].'),
+          .describe(`source_tags: 1-10 controlled Agent tag names (${CONTROLLED_AGENT_TAGS.join(', ')}). Exclusive groups auto-replace conflicting tags; freeform error sentences are dropped.`),
         html: z.string().optional().describe('Badge HTML for badge_add (all <a> tags are automatically forced to pure rel="nofollow").'),
         isActive: z.boolean().optional().describe('Activate the badge immediately (default true).'),
         localPart: z.string().optional().describe('Mailbox local part for mailbox_create.'),
@@ -293,7 +328,7 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
       try {
         const out = await executeBacklinksAction(
           args as Record<string, unknown>,
-          { batchSource, mailbox, leaseKeeper },
+          { batchSource, mailbox, leaseKeeper, itemTracker },
           extra.signal,
         )
         return {
@@ -324,6 +359,10 @@ export function createBacklinksMcpServer(options: CreateBacklinksServerOptions):
           .string()
           .optional()
           .describe('Absolute http(s) URL for navigate; target URL substring/exact match for waitFor.'),
+        targetUrl: z
+          .string()
+          .optional()
+          .describe('Promoted website URL or hostname for inspectLinks (verifies clickable <a href> and extracts dofollow/nofollow rel).'),
         selector: z
           .string()
           .optional()

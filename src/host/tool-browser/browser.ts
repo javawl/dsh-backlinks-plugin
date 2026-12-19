@@ -10,7 +10,7 @@ import { assertNever, type JsonValue } from '../../shared/backlinks-types.ts'
 import type { BrowserCommand, BrowserResult, BrowserSnapshotCommand } from '../browser/index.ts'
 
 const ACTIONS = [
-  'navigate', 'snapshot', 'click', 'fill', 'select', 'press',
+  'navigate', 'snapshot', 'inspectLinks', 'click', 'fill', 'select', 'press',
   'upload', 'screenshot', 'waitFor', 'closePage', 'bringToFront', 'closeBrowser',
 ] as const
 
@@ -48,6 +48,11 @@ export function parseBrowserArgs(args: Record<string, unknown>): BrowserCommand 
         ...(selector === undefined ? {} : { selector }),
         ...(format === undefined ? {} : { format }),
       })
+    }
+    case 'inspectLinks': {
+      const targetUrl = readNonEmpty(args.targetUrl, 'targetUrl') ?? readNonEmpty(args.url, 'url')
+      if (targetUrl === undefined) throw new Error('browser inspectLinks requires targetUrl (or url).')
+      return addressed({ kind: 'inspectLinks', targetUrl })
     }
     case 'click':
       if (selector === undefined) throw new Error('browser click requires a selector.')
@@ -159,6 +164,14 @@ export function formatBrowserOutput(result: BrowserResult, maxChars: number): st
       const body = result.text.slice(0, maxChars) + (truncated ? '\n… (truncated)' : '')
       return `${header}\n\n${body}`
     }
+    case 'links': {
+      if (result.matches.length === 0) {
+        return `[page ${result.page}] ${result.url}\nNo clickable <a href> matching ${result.targetHost} found.`
+      }
+      const lines = result.matches.map((m, idx) =>
+        `#${idx + 1} [${m.linkType}] rel="${m.rel}" text="${m.text}" href=${m.href}`)
+      return `[page ${result.page}] ${result.url}\nMatched ${result.matches.length} link(s) for ${result.targetHost}:\n${lines.join('\n')}`
+    }
     case 'acked':
       return result.notice === undefined ? 'ok' : `ok — ${result.notice}`
     case 'screenshot':
@@ -250,6 +263,10 @@ export function applyBrowserTool(ctx: Context, timeoutMs: number, maxOutputChars
       url: {
         type: 'string',
         description: 'Absolute http(s) URL for navigate; target for waitFor.',
+      },
+      targetUrl: {
+        type: 'string',
+        description: 'Promoted website URL or hostname for inspectLinks (detects clickable <a> links and dofollow/nofollow rel).',
       },
       selector: {
         type: 'string',

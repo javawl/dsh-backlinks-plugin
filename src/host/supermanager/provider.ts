@@ -10,6 +10,7 @@ import type {
   BacklinkBatchItem,
   BacklinkBatchSourceProvider,
   BacklinkBatchSummary,
+  BacklinkBatchTaxonomy,
   BacklinkHeartbeat,
   BacklinkItemOutcome,
   BacklinkItemResult,
@@ -109,8 +110,33 @@ function toAnchor(value: unknown): BacklinkWebsiteAnchor {
   }
 }
 
+function toTaxonomy(value: unknown): BacklinkBatchTaxonomy | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const row = asRecord(value)
+  if (!Array.isArray(row.categories)) return undefined
+  const tagGroups = Array.isArray(row.tagGroups)
+    ? row.tagGroups.map((entry) => {
+      const g = asRecord(entry)
+      return {
+        key: str(g.key),
+        label: str(g.label),
+        exclusive: g.exclusive === true,
+        tags: Array.isArray(g.tags) ? g.tags.map(String) : [],
+      }
+    })
+    : []
+  return {
+    categories: row.categories.map(String),
+    canonicalCategories: Array.isArray(row.canonicalCategories)
+      ? row.canonicalCategories.map(String)
+      : row.categories.map(String),
+    tagGroups,
+  }
+}
+
 function toDetail(value: Record<string, unknown>): BacklinkBatchDetail {
   const website = asRecord(value.website)
+  const taxonomy = toTaxonomy(value.taxonomy)
   return {
     batch: toBatchSummary(value.batch),
     website: {
@@ -127,6 +153,7 @@ function toDetail(value: Record<string, unknown>): BacklinkBatchDetail {
     },
     anchors: Array.isArray(value.anchors) ? value.anchors.map(toAnchor) : [],
     items: Array.isArray(value.items) ? value.items.map(toItem) : [],
+    ...(taxonomy === undefined ? {} : { taxonomy }),
   }
 }
 
@@ -254,10 +281,35 @@ export class SupermanagerBatchSource implements BacklinkBatchSourceProvider {
         }
       })
       : []
-    return { sourceId: toNumber(record.sourceId), attached }
+    const replaced = Array.isArray(record.replaced) ? record.replaced.map(String) : undefined
+    const dropped = Array.isArray(record.dropped) ? record.dropped.map(String) : undefined
+    return {
+      sourceId: toNumber(record.sourceId),
+      attached,
+      ...(replaced === undefined ? {} : { replaced }),
+      ...(dropped === undefined ? {} : { dropped }),
+    }
+  }
+
+  private optionalResultMeta(result: BacklinkItemResult): Record<string, unknown> {
+    return {
+      ...(result.category === undefined ? {} : { category: result.category }),
+      ...(result.classificationConfidence === undefined
+        ? {}
+        : { classificationConfidence: result.classificationConfidence }),
+      ...(result.classificationReason === undefined
+        ? {}
+        : { classificationReason: result.classificationReason }),
+      ...('linkType' in result && result.linkType !== undefined ? { linkType: result.linkType } : {}),
+      ...(result.paymentType === undefined ? {} : { paymentType: result.paymentType }),
+      ...(result.discoveredSubmitUrl === undefined
+        ? {}
+        : { discoveredSubmitUrl: result.discoveredSubmitUrl }),
+    }
   }
 
   private resultPayload(result: BacklinkItemResult): Record<string, unknown> {
+    const meta = this.optionalResultMeta(result)
     switch (result.status) {
       case 'live':
         return {
@@ -266,6 +318,7 @@ export class SupermanagerBatchSource implements BacklinkBatchSourceProvider {
           anchorText: result.anchorText,
           targetUrl: result.targetUrl,
           ...(result.evidence === undefined ? {} : { evidenceZh: result.evidence }),
+          ...meta,
         }
       case 'submitted':
         return {
@@ -274,6 +327,7 @@ export class SupermanagerBatchSource implements BacklinkBatchSourceProvider {
           anchorText: result.anchorText,
           targetUrl: result.targetUrl,
           ...(result.evidence === undefined ? {} : { evidenceZh: result.evidence }),
+          ...meta,
         }
       case 'failed':
         return {
@@ -281,9 +335,10 @@ export class SupermanagerBatchSource implements BacklinkBatchSourceProvider {
           failureMode: result.failureMode,
           failureReason: result.failureReason,
           ...(result.evidence === undefined ? {} : { evidenceZh: result.evidence }),
+          ...meta,
         }
       case 'skipped':
-        return { status: 'skipped', skipReason: result.skipReason }
+        return { status: 'skipped', skipReason: result.skipReason, ...meta }
     }
   }
 

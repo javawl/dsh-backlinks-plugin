@@ -7,6 +7,7 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 export type BrowserCommand =
   | BrowserNavigateCommand
   | BrowserSnapshotCommand
+  | BrowserInspectLinksCommand
   | BrowserBringToFrontCommand
   | BrowserClickCommand
   | BrowserFillCommand
@@ -35,6 +36,12 @@ export interface BrowserSnapshotCommand extends BrowserPageAddress {
   /** Interactive exposes icon-only controls, sign-in evidence, and click targets. */
   readonly format?: 'text' | 'aria' | 'interactive'
   readonly maxChars?: number
+}
+
+export interface BrowserInspectLinksCommand extends BrowserPageAddress {
+  readonly kind: 'inspectLinks'
+  /** Target website URL or hostname to match against visible `<a href>` links. */
+  readonly targetUrl: string
 }
 
 export interface BrowserBringToFrontCommand extends BrowserPageAddress {
@@ -86,8 +93,24 @@ export interface BrowserClosePageCommand extends BrowserPageAddress {
 
 export type BrowserResult =
   | BrowserPageResult
+  | BrowserLinksResult
   | BrowserAckedResult
   | BrowserScreenshotResult
+
+export interface InspectedLinkMatch {
+  readonly href: string
+  readonly text: string
+  readonly rel: string
+  readonly linkType: 'dofollow' | 'nofollow'
+}
+
+export interface BrowserLinksResult {
+  readonly kind: 'links'
+  readonly page: string
+  readonly url: string
+  readonly targetHost: string
+  readonly matches: readonly InspectedLinkMatch[]
+}
 
 export interface BrowserPageResult {
   readonly kind: 'page'

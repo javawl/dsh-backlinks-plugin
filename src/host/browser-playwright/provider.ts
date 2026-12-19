@@ -5,13 +5,14 @@
 import { dshCachePath } from '@deepseek-ai/dsh-home-paths'
 import { chromium, errors as playwrightErrors } from 'playwright-core'
 import type { BrowserContext, Frame, Locator, Page } from 'playwright-core'
-import { assertNever } from '../../shared/backlinks-types.ts'
+import { assertNever, classifyRelLinkType } from '../../shared/backlinks-types.ts'
 import type {
   BrowserAutomationProvider,
   BrowserCommand,
   BrowserNavigateCommand,
   BrowserResult,
   BrowserSession,
+  InspectedLinkMatch,
 } from '../browser/index.ts'
 import { BrowserError } from '../browser/index.ts'
 import { parseControlReport, renderPageControls, VISIBLE_CONTROLS_SCRIPT } from './interactive.ts'
@@ -65,6 +66,17 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, fallback: T): Promi
 
 function isTimeoutError(error: unknown): boolean {
   return error instanceof playwrightErrors.TimeoutError
+}
+
+function extractNormalizedHost(input: string): string {
+  const trimmed = input.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(/^https?:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`)
+    return parsed.hostname.toLowerCase().replace(/^www\./u, '')
+  } catch {
+    return ''
+  }
 }
 
 /** Where screenshots go unless configured: disposable evidence, so they belong in the harness cache. */
@@ -276,6 +288,62 @@ export class PlaywrightSession implements BrowserSession {
             return { kind: 'page', page: ref, url: page.url(), title, text, truncated: truncated || report.truncated }
           }
           return await this.pageResult(page, ref, maxChars, command.selector)
+        }
+        case 'inspectLinks': {
+          const { page, ref } = track(await this.requirePage(command.page))
+          const targetHost = extractNormalizedHost(command.targetUrl)
+          if (!targetHost) {
+            throw new BrowserError(`invalid targetUrl for inspectLinks: ${command.targetUrl}`, 'BROWSER_ACTION_FAILED')
+          }
+          const matches: InspectedLinkMatch[] = []
+          const seen = new Set<string>()
+          for (const frame of page.frames()) {
+            let found: Array<{ href: string; text: string; rel: string }> = []
+            try {
+              found = await frame.evaluate((hostToMatch: string) => {
+                const normalize = (h: string) => h.trim().toLowerCase().replace(/^www\./u, '')
+                const out: Array<{ href: string; text: string; rel: string }> = []
+                for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
+                  const href = (anchor as HTMLAnchorElement).href || anchor.getAttribute('href') || ''
+                  if (!href) continue
+                  try {
+                    const parsed = new URL(href, document.baseURI)
+                    const h = normalize(parsed.hostname)
+                    if (h === hostToMatch || h.endsWith(`.${hostToMatch}`)) {
+                      out.push({
+                        href: parsed.toString(),
+                        text: (anchor.textContent ?? '').replace(/\s+/gu, ' ').trim().slice(0, 160),
+                        rel: (anchor.getAttribute('rel') ?? '').trim(),
+                      })
+                    }
+                  } catch {
+                    // ignore malformed href
+                  }
+                }
+                return out
+              }, targetHost)
+            } catch {
+              // ignore cross-origin or detached frames
+            }
+            for (const entry of found) {
+              const key = `${entry.href}|${entry.rel}|${entry.text}`
+              if (seen.has(key)) continue
+              seen.add(key)
+              matches.push({
+                href: entry.href,
+                text: entry.text,
+                rel: entry.rel,
+                linkType: classifyRelLinkType(entry.rel),
+              })
+            }
+          }
+          return {
+            kind: 'links',
+            page: ref,
+            url: page.url(),
+            targetHost,
+            matches,
+          }
         }
         case 'click': {
           const { page } = track(await this.requirePage(command.page))

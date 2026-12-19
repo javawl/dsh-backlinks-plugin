@@ -2,6 +2,9 @@ import type {
   BacklinkBadgeInput,
   BacklinkBatchSourceProvider,
   BacklinkItemResult,
+  BacklinkLinkType,
+  BacklinkPaymentType,
+  ClassificationConfidence,
   MailboxProvider,
 } from '../../src/host/backlinks/types.ts'
 import type {
@@ -11,7 +14,13 @@ import type {
   BrowserSession,
   BrowserSnapshotCommand,
 } from '../../src/host/browser/types.ts'
-import { assertNever, enforceNofollowOnAnchors } from '../../src/shared/backlinks-types.ts'
+import {
+  assertNever,
+  enforceNofollowOnAnchors,
+  guardAgentCategory,
+  normalizeControlledAgentTags,
+} from '../../src/shared/backlinks-types.ts'
+import type { ItemRunTracker } from './item-tracker.ts'
 import type { LeaseKeeper } from './lease-keeper.ts'
 
 export const BACKLINKS_ACTIONS = [
@@ -33,6 +42,7 @@ export type BacklinksAction = (typeof BACKLINKS_ACTIONS)[number]
 export const BROWSER_ACTIONS = [
   'navigate',
   'snapshot',
+  'inspectLinks',
   'click',
   'fill',
   'select',
@@ -72,17 +82,63 @@ function readOptionalString(args: Record<string, unknown>, field: string): strin
   return value
 }
 
+function readOptionalConfidence(args: Record<string, unknown>): ClassificationConfidence | undefined {
+  const raw = readOptionalString(args, 'classificationConfidence')?.trim()
+  if (!raw) return undefined
+  if (raw === 'high' || raw === 'medium' || raw === 'low') return raw
+  throw new Error('backlinks classificationConfidence must be high, medium, or low.')
+}
+
+function readOptionalLinkType(args: Record<string, unknown>): BacklinkLinkType | undefined {
+  const raw = readOptionalString(args, 'linkType')?.trim().toLowerCase()
+  if (!raw) return undefined
+  if (raw === 'dofollow' || raw === 'nofollow') return raw
+  throw new Error('backlinks linkType must be dofollow or nofollow.')
+}
+
+function readOptionalPaymentType(args: Record<string, unknown>): BacklinkPaymentType | undefined {
+  const raw = readOptionalString(args, 'paymentType')?.trim().toLowerCase()
+  if (!raw) return undefined
+  if (raw === 'free' || raw === 'paid' || raw === 'exchange') return raw
+  throw new Error('backlinks paymentType must be free, paid, or exchange.')
+}
+
 export function parseItemResult(args: Record<string, unknown>): BacklinkItemResult {
   const evidence = readOptionalString(args, 'evidence')
+  const rawCategory = readOptionalString(args, 'category')?.trim()
+  const classificationConfidence = readOptionalConfidence(args)
+  const classificationReason = readOptionalString(args, 'classificationReason')?.trim()
+  const paymentType = readOptionalPaymentType(args)
+  const discoveredSubmitUrl = readOptionalString(args, 'discoveredSubmitUrl')?.trim()
+
+  const buildMeta = (publicUrl: string | undefined, includeLinkType: boolean) => {
+    const guarded = guardAgentCategory(rawCategory, publicUrl)
+    const linkType = includeLinkType ? readOptionalLinkType(args) : undefined
+    const reason = guarded.correctedFrom
+      ? `公开链接命中评论锚点，由「${guarded.correctedFrom}」自动纠偏为「${guarded.category}」`
+      : classificationReason
+    return {
+      ...(guarded.category === undefined ? {} : { category: guarded.category }),
+      ...(classificationConfidence === undefined ? {} : { classificationConfidence }),
+      ...(reason === undefined ? {} : { classificationReason: reason }),
+      ...(linkType === undefined ? {} : { linkType }),
+      ...(paymentType === undefined ? {} : { paymentType }),
+      ...(discoveredSubmitUrl === undefined ? {} : { discoveredSubmitUrl }),
+    }
+  }
+
   switch (args.status) {
-    case 'live':
+    case 'live': {
+      const publicUrl = readNonEmpty(args, 'publicUrl')
       return {
         status: 'live',
-        publicUrl: readNonEmpty(args, 'publicUrl'),
+        publicUrl,
         anchorText: readNonEmpty(args, 'anchorText'),
         targetUrl: readNonEmpty(args, 'targetUrl'),
         ...(evidence === undefined ? {} : { evidence }),
+        ...buildMeta(publicUrl, true),
       }
+    }
     case 'submitted': {
       const publicUrl = readOptionalString(args, 'publicUrl')
       return {
@@ -91,6 +147,7 @@ export function parseItemResult(args: Record<string, unknown>): BacklinkItemResu
         anchorText: readNonEmpty(args, 'anchorText'),
         targetUrl: readNonEmpty(args, 'targetUrl'),
         ...(evidence === undefined ? {} : { evidence }),
+        ...buildMeta(publicUrl, true),
       }
     }
     case 'failed': {
@@ -103,10 +160,15 @@ export function parseItemResult(args: Record<string, unknown>): BacklinkItemResu
         failureMode,
         failureReason: readNonEmpty(args, 'failureReason'),
         ...(evidence === undefined ? {} : { evidence }),
+        ...buildMeta(undefined, false),
       }
     }
     case 'skipped':
-      return { status: 'skipped', skipReason: readNonEmpty(args, 'skipReason') }
+      return {
+        status: 'skipped',
+        skipReason: readNonEmpty(args, 'skipReason'),
+        ...buildMeta(undefined, false),
+      }
     default:
       throw new Error('backlinks item_result requires status live, submitted, failed, or skipped.')
   }
@@ -116,6 +178,7 @@ export interface BacklinksExecutionDeps {
   readonly batchSource: BacklinkBatchSourceProvider
   readonly mailbox: MailboxProvider
   readonly leaseKeeper: LeaseKeeper
+  readonly itemTracker?: ItemRunTracker
 }
 
 export interface BacklinksActionOutput {
@@ -165,6 +228,7 @@ export async function executeBacklinksAction(
     case 'batch_get': {
       assertBatchSourceReady(deps.batchSource)
       const detail = await deps.batchSource.getBatch(readId(args, 'batchId'), signal)
+      deps.itemTracker?.registerItems(detail.items)
       summary = `${detail.batch.name}: ${detail.items.length} item(s)`
       data = detail
       break
@@ -176,6 +240,7 @@ export async function executeBacklinksAction(
         ? args.itemIds.map(Number).filter(id => Number.isSafeInteger(id) && id > 0)
         : undefined
       const claim = await deps.batchSource.claim(batchId, itemIds, signal)
+      deps.itemTracker?.registerItems(claim.items)
       deps.leaseKeeper.track({
         leaseId: claim.leaseId,
         batchId,
@@ -205,17 +270,39 @@ export async function executeBacklinksAction(
     }
     case 'item_result': {
       assertBatchSourceReady(deps.batchSource)
-      const result = parseItemResult(args)
-      const outcome = await deps.batchSource.reportItemResult(readId(args, 'itemId'), result, signal)
+      const itemId = readId(args, 'itemId')
+      const parsed = parseItemResult(args)
+      const enriched = deps.itemTracker ? deps.itemTracker.enrichResult(itemId, parsed) : parsed
+      const outcome = await deps.batchSource.reportItemResult(itemId, enriched, signal)
+      const tracked = deps.itemTracker?.getItem(itemId)
+      const autoTags = deps.itemTracker ? deps.itemTracker.deriveDeterministicTags(itemId, enriched) : []
+      let autoTagged: readonly string[] = []
+      if (tracked && autoTags.length > 0 && args.autoTag !== false) {
+        try {
+          await deps.batchSource.tagSource(tracked.sourceId, autoTags, signal)
+          autoTagged = autoTags
+        } catch {
+          // Best-effort deterministic tagging must never fail item_result writeback
+        }
+      }
       summary = `item ${outcome.itemStatus}`
-      data = outcome
+        + (enriched.category ? ` [${enriched.category}]` : '')
+        + (autoTagged.length > 0 ? ` · auto-tags: ${autoTagged.join(', ')}` : '')
+      data = {
+        ...outcome,
+        ...(enriched.category ? { category: enriched.category } : {}),
+        ...('linkType' in enriched && enriched.linkType ? { linkType: enriched.linkType } : {}),
+        ...(autoTagged.length > 0 ? { autoTags: autoTagged } : {}),
+      }
       break
     }
     case 'badge_add': {
       assertBatchSourceReady(deps.batchSource)
+      const normalizedHtml = enforceNofollowOnAnchors(readNonEmpty(args, 'html'))
+      deps.itemTracker?.recordBadgeHtml(normalizedHtml)
       const badge: BacklinkBadgeInput = {
         name: readNonEmpty(args, 'name'),
-        html: enforceNofollowOnAnchors(readNonEmpty(args, 'html')),
+        html: normalizedHtml,
         ...(args.isActive === undefined ? {} : { isActive: args.isActive !== false }),
       }
       const outcome = await deps.batchSource.addBadge(readId(args, 'websiteId'), badge, signal)
@@ -251,11 +338,19 @@ export async function executeBacklinksAction(
       ) {
         throw new Error('backlinks source_tags requires a tags array of 1-10 non-empty names.')
       }
-      const unique = [...new Set((names as string[]).map(name => name.trim()))]
+      const { canonical, dropped } = normalizeControlledAgentTags(names as string[])
       const sourceId = readId(args, 'sourceId')
-      const outcome = await deps.batchSource.tagSource(sourceId, unique, signal)
-      summary = `tags ${unique.join(', ')} attached to source ${sourceId}`
-      data = outcome
+      if (canonical.length === 0) {
+        summary = `no controlled tags recognized (dropped: ${dropped.join(', ')})`
+        data = { sourceId, attached: [], replaced: [], dropped }
+        break
+      }
+      const outcome = await deps.batchSource.tagSource(sourceId, canonical, signal)
+      const allDropped = [...new Set([...(outcome.dropped ?? []), ...dropped])]
+      summary = `tags ${canonical.join(', ')} attached to source ${sourceId}`
+        + (outcome.replaced && outcome.replaced.length > 0 ? ` (replaced: ${outcome.replaced.join(', ')})` : '')
+        + (allDropped.length > 0 ? ` (dropped: ${allDropped.join(', ')})` : '')
+      data = { ...outcome, ...(allDropped.length > 0 ? { dropped: allDropped } : {}) }
       break
     }
     case 'mailbox_create': {
@@ -291,6 +386,9 @@ export async function executeBacklinksAction(
         },
         signal,
       )
+      if (mail !== null) {
+        deps.itemTracker?.recordVerificationMail(mail.from, mail.link)
+      }
       summary = mail === null ? 'no matching mail before timeout' : (mail.subject || 'mail received')
       data = mail ?? { timedOut: true }
       break
@@ -396,6 +494,11 @@ export function parseBrowserArgs(args: Record<string, unknown>): BrowserCommand 
         ...(format === undefined ? {} : { format }),
       })
     }
+    case 'inspectLinks': {
+      const targetUrl = readBrowserNonEmpty(args.targetUrl, 'targetUrl') ?? readBrowserNonEmpty(args.url, 'url')
+      if (targetUrl === undefined) throw new Error('backlink_browser inspectLinks requires targetUrl (or url).')
+      return addressed({ kind: 'inspectLinks', targetUrl })
+    }
     case 'click':
       if (selector === undefined) throw new Error('backlink_browser click requires a selector.')
       return addressed({ kind: 'click', selector })
@@ -454,6 +557,14 @@ export function formatBrowserOutput(result: BrowserResult, maxChars = 60_000): s
       const body = result.text.slice(0, maxChars) + (truncated ? '\n… (truncated)' : '')
       return `${header}\n\n${body}`
     }
+    case 'links': {
+      if (result.matches.length === 0) {
+        return `[page ${result.page}] ${result.url}\nNo clickable <a href> matching ${result.targetHost} found.`
+      }
+      const lines = result.matches.map((m, idx) =>
+        `#${idx + 1} [${m.linkType}] rel="${m.rel}" text="${m.text}" href=${m.href}`)
+      return `[page ${result.page}] ${result.url}\nMatched ${result.matches.length} link(s) for ${result.targetHost}:\n${lines.join('\n')}`
+    }
     case 'acked':
       return result.notice === undefined ? 'ok' : `ok — ${result.notice}`
     case 'screenshot':
@@ -476,6 +587,7 @@ export class BrowserController {
   constructor(
     private readonly resolveProvider: () => BrowserAutomationProvider,
     private readonly maxOutputChars = 60_000,
+    private readonly onResult?: (result: BrowserResult) => void,
   ) {}
 
   isRunning(): boolean {
@@ -550,6 +662,7 @@ export class BrowserController {
       ? { ...command, maxChars: this.maxOutputChars }
       : command
     const result = await this.dispatch(bounded, signal)
+    this.onResult?.(result)
     return { text: formatBrowserOutput(result, this.maxOutputChars), result }
   }
 

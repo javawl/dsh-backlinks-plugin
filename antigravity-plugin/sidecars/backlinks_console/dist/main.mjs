@@ -2752,6 +2752,21 @@ function resolveProvider(selection) {
 }
 
 // ../src/shared/backlinks-types.ts
+var CONTROLLED_AGENT_TAG_GROUPS = [
+  { key: "review", label: "\u5BA1\u6838\u65F6\u6548", exclusive: true, tags: ["\u5373\u65F6\u4E0A\u7EBF", "\u9700\u5BA1\u6838"] },
+  { key: "badge", label: "\u5FBD\u6807\u8981\u6C42", exclusive: true, tags: ["\u514D\u5FBD\u7AE0", "\u8981\u5FBD\u7AE0"] },
+  { key: "link_type", label: "\u94FE\u63A5\u5C5E\u6027", exclusive: true, tags: ["dofollow", "nofollow"] },
+  { key: "auth", label: "\u767B\u5F55\u95E8\u69DB", exclusive: true, tags: ["\u514D\u767B\u5F55", "\u90AE\u7BB1\u6CE8\u518C", "\u8C37\u6B4C\u767B\u5F55", "\u9700\u4EBA\u5DE5\u767B\u5F55"] },
+  { key: "availability", label: "\u8D39\u7528\u4E0E\u53EF\u7528\u6027", exclusive: true, tags: ["\u514D\u8D39", "\u4ED8\u8D39", "\u6B7B\u94FE\u5931\u6548", "\u65E0\u53EF\u7528\u5165\u53E3"] },
+  { key: "traits", label: "\u98CE\u63A7\u4E0E\u7559\u94FE\u7279\u5F81", exclusive: false, tags: ["\u53EF\u590D\u7528", "\u6709\u76FE", "\u5E26\u9A8C\u8BC1\u7801", "\u8868\u5355\u76F4\u586BWebsite", "\u6B63\u6587\u5D4C\u94FE"] }
+];
+var CONTROLLED_AGENT_TAGS = CONTROLLED_AGENT_TAG_GROUPS.flatMap((g) => g.tags);
+var CONTROLLED_AGENT_TAG_SET = new Set(CONTROLLED_AGENT_TAGS);
+var EXCLUSIVE_GROUP_BY_TAG = /* @__PURE__ */ new Map();
+for (const group of CONTROLLED_AGENT_TAG_GROUPS) {
+  if (!group.exclusive) continue;
+  for (const tag of group.tags) EXCLUSIVE_GROUP_BY_TAG.set(tag, group.tags);
+}
 function findOpeningTagEnd(html, startAfterTagName) {
   let quote = null;
   for (let i = startAfterTagName; i < html.length; i += 1) {
@@ -2916,8 +2931,28 @@ function toAnchor(value) {
     targetUrl: String(row.targetUrl)
   };
 }
+function toTaxonomy(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  const row = asRecord(value);
+  if (!Array.isArray(row.categories)) return void 0;
+  const tagGroups = Array.isArray(row.tagGroups) ? row.tagGroups.map((entry) => {
+    const g = asRecord(entry);
+    return {
+      key: str(g.key),
+      label: str(g.label),
+      exclusive: g.exclusive === true,
+      tags: Array.isArray(g.tags) ? g.tags.map(String) : []
+    };
+  }) : [];
+  return {
+    categories: row.categories.map(String),
+    canonicalCategories: Array.isArray(row.canonicalCategories) ? row.canonicalCategories.map(String) : row.categories.map(String),
+    tagGroups
+  };
+}
 function toDetail(value) {
   const website = asRecord(value.website);
+  const taxonomy = toTaxonomy(value.taxonomy);
   return {
     batch: toBatchSummary(value.batch),
     website: {
@@ -2933,7 +2968,8 @@ function toDetail(value) {
       ...profileField(website, "pricingType")
     },
     anchors: Array.isArray(value.anchors) ? value.anchors.map(toAnchor) : [],
-    items: Array.isArray(value.items) ? value.items.map(toItem) : []
+    items: Array.isArray(value.items) ? value.items.map(toItem) : [],
+    ...taxonomy === void 0 ? {} : { taxonomy }
   };
 }
 function httpError(path, response, bodyText) {
@@ -3046,9 +3082,27 @@ var SupermanagerBatchSource = class {
         created: row.created === true
       };
     }) : [];
-    return { sourceId: toNumber(record.sourceId), attached };
+    const replaced = Array.isArray(record.replaced) ? record.replaced.map(String) : void 0;
+    const dropped = Array.isArray(record.dropped) ? record.dropped.map(String) : void 0;
+    return {
+      sourceId: toNumber(record.sourceId),
+      attached,
+      ...replaced === void 0 ? {} : { replaced },
+      ...dropped === void 0 ? {} : { dropped }
+    };
+  }
+  optionalResultMeta(result) {
+    return {
+      ...result.category === void 0 ? {} : { category: result.category },
+      ...result.classificationConfidence === void 0 ? {} : { classificationConfidence: result.classificationConfidence },
+      ...result.classificationReason === void 0 ? {} : { classificationReason: result.classificationReason },
+      ..."linkType" in result && result.linkType !== void 0 ? { linkType: result.linkType } : {},
+      ...result.paymentType === void 0 ? {} : { paymentType: result.paymentType },
+      ...result.discoveredSubmitUrl === void 0 ? {} : { discoveredSubmitUrl: result.discoveredSubmitUrl }
+    };
   }
   resultPayload(result) {
+    const meta = this.optionalResultMeta(result);
     switch (result.status) {
       case "live":
         return {
@@ -3056,7 +3110,8 @@ var SupermanagerBatchSource = class {
           publicUrl: result.publicUrl,
           anchorText: result.anchorText,
           targetUrl: result.targetUrl,
-          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence },
+          ...meta
         };
       case "submitted":
         return {
@@ -3064,17 +3119,19 @@ var SupermanagerBatchSource = class {
           ...result.publicUrl === void 0 ? {} : { publicUrl: result.publicUrl },
           anchorText: result.anchorText,
           targetUrl: result.targetUrl,
-          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence },
+          ...meta
         };
       case "failed":
         return {
           status: "failed",
           failureMode: result.failureMode,
           failureReason: result.failureReason,
-          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence }
+          ...result.evidence === void 0 ? {} : { evidenceZh: result.evidence },
+          ...meta
         };
       case "skipped":
-        return { status: "skipped", skipReason: result.skipReason };
+        return { status: "skipped", skipReason: result.skipReason, ...meta };
     }
   }
   async requestJson(path, init, signal) {

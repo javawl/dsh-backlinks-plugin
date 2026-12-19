@@ -20,7 +20,7 @@ user-invocable: true
 2. `backlinks batch_get <id>` → 展示条目并先做**已发布分区**：条目 `publishStatus` 为 `submitted`/`live`（已提交/已上线）或 `publishedUrl` 非空 = 已发布；同批次内同 `sourceId` 的其余条目同样视为已发布。已发布条目本次**不认领、不执行**（认领会被后端拒绝），汇总时单列"已发布跳过"；各卡的候选项只覆盖其余条目。再用 ask-user 依次确认三张卡：
    a. **范围**：全部 / 仅待发布 / 手选；
    b. **执行模式**（本次运行生效）：
-      - `智能匹配（推荐）`：只发布类型可识别的外链站——勘察后能匹配六类剧本之一才发；类型不识别的条目回写 `skipped`（failureReason 注明"类型不识别，智能匹配模式下跳过"）。
+      - `智能匹配（推荐）`：只发布类型可识别的外链站——勘察后能匹配八类剧本之一才发；类型不识别的条目回写 `skipped`（skipReason 注明"类型不识别，智能匹配模式下跳过"）。
       - `全部尝试`：不做类型筛选，所有条目都尝试发布——已知类型仍用对应剧本提速，未知类型走通用主循环（勘察→注册→提交→核验→回写）；绝不因类型跳过，结局交给诚实回写。
    未回答模式卡时默认 `智能匹配`；无人值守（headless）任务里以任务描述声明的模式为准。
    c. **停靠模式**（本次运行生效，决定结束后浏览器的去留，影响内存占用）：
@@ -45,8 +45,8 @@ user-invocable: true
 1. **发布前验证（防重复发布）**：动手前先核对发布记录和状态——
    - 条目 `publishStatus` 为 `submitted`/`live` 或 `publishedUrl` 非空，或同批次同 `sourceId` 条目已发布 → 已发布，**不要打开目标站提交**：已认领的回写 `skipped`（skipReason："发布记录已存在：<publishStatus 或 publishedUrl>，跳过重复发布"），继续下一条；
    - 勘察目标站时检索本站域名/目标 URL（站内搜索、列表页查找）：能找到本站链接 → 同样回写 `skipped`（"目标站已存在本站链接，跳过重复发布"）。已提交待审的来源优先复核公开页，确认已上线可直接回写 `live`（用已有 publishedUrl 作 publicUrl），仍未见则维持跳过，**绝不再提交一次**。
-2. **选择 playbook**：先 `snapshot format=aria` 勘察实貌，按特征匹配剧本（导航=提交流表单、博客=评论区、论坛=版块发帖、内容=长文投稿、游戏=截图/平台字段、工具=定价/截图字段）；条目 `category` 仅作提示，与实貌冲突时以实貌为准并在 evidence 注明。登录墙挡住表单时先走第 5 步，别因此跳过条目。
-   - **智能匹配模式**：勘察后六类都不匹配 → 该条回写 `skipped`（"类型不识别，智能匹配模式下跳过"），继续下一条；
+2. **选择 playbook**：先 `snapshot format=aria` 勘察实貌，严格按**实际留链方式**匹配八类剧本（`评论`=评论区留链、`导航站`=目录/AI工具目录/Launch提交表单、`论坛`=社区发帖/回帖/签名档、`博客`=独立发文投稿、`个人主页`=Profile/Bio/名片主页、`游戏站`=游戏发布平台、`工具站`=在线检测/沙盒自动生页、`内容站`=公开文档/书签/媒体合集）；条目 `category` 仅作提示，与实貌冲突时以实貌为准并在 evidence 注明。登录墙挡住表单时先走第 5 步，别因此跳过条目。
+   - **智能匹配模式**：勘察后八类都不匹配 → 该条回写 `skipped`（"类型不识别，智能匹配模式下跳过"），继续下一条；
    - **全部尝试模式**：不匹配 → 直接走通用主循环发（本技能 5-8 步），绝不因类型跳过。
  `submitUrl` 优先于 `sourceUrl`。
 3. **勘察优先**：先 `browser navigate` + `snapshot format=aria` 只读了解页面结构（aria 快照带 role 和名称），再动手填写。异步挂载的区块（评论区、Disqus 类 iframe、折叠面板）常缺席于首屏快照——判"无评论区/无入口"前必须依次：`waitFor` 常见锚点（`#comments`/`#respond`/`[id*='comment']`/`iframe`）或等 3-5 秒再 snapshot → `press` End 滚到页底再 snapshot → 见「Load comments」类按钮先点击再 snapshot → 快照里的 iframe 用 `frame()` 前缀进入 → 兜底 `navigate` 到 `URL#comments`。全走完仍无才回写 `skipped`（措辞固定："评论区延迟加载探测后仍不存在"），禁止凭一次首屏快照下"静态页面无入口"的结论。
@@ -60,13 +60,9 @@ user-invocable: true
    - 只有 CAPTCHA/其他墙 → 先 `browser bringToFront` 把窗口召回前台，再按现有人工兜底规则挂起（浏览器在屏幕外静默运行，人工时必须召回）。
 6. **填写与提交**：锚文本和目标 URL 从 batch 详情的 `anchors` 里选（优先第一个 active 项）。评论/正文框的带链方式按框型选：表单有 Website 字段 → 填字段、正文不带链；**contenteditable 富文本框/带工具栏（Wix 博客评论框即此类）禁止把 `<a>` 当文本输入——会被原样转义（pullcommunityoutreach 实证），必须先输完整观点句、选中锚文本片段、点工具栏链接按钮填 targetUrl**；真纯文本框才直写 `<a href="targetUrl">anchorText</a>`；BBCode 框用 `[url=targetUrl]anchorText[/url]`。一段只嵌 1 个链接，锚文本融进观点句读得通。**提交资料优先用批次详情 website 里的"提交资料包"**（shortDescription/longDescription/logoUrl/screenshotUrl/keyFeatures/pricingType 有值就直接用，描述按目标站字数裁剪，图片下载后按需裁剪尺寸，evidence 注明"使用后台资料包"）；资料包缺失的项才自行获取（抓网站 og:image / apple-touch-icon、现写该段文案，evidence 注明"该项自获取"）。核心事实（名称/URL/特性）以后台资料为准，措辞可微调贴目标站调性。提交前 snapshot 复查关键字段。
 7. **核验**：提交后 `browser navigate` 到公开列表页（非预览）+ `snapshot`，确认目标链接以**可点击链接**出现（aria 快照 `role:link`，名称含锚文本或指向 targetUrl）。目标 URL 以裸字符串出现——包括被转义显示的 `<a href=…>` 文本——不算链接嵌上；嵌链被转义 → 回写 `failed + manual_required`，绝不重发。**查重（"目标站已存在本站链接"）同口径：只认可点链接，裸文本 URL 不算**——自己被转义的旧评论不是已发布，不能挡住重发。
-8. **回写**（`item_result`）后**立即自动打标**（`source_tags`，参数 `sourceId` 取条目的 sourceId，`tags` 按本次观察多选，幂等只加不删）：
-   - 站点未要求徽章即可提交（打了 `付费` 的站点不加）→ 加 `免徽章`
-   - 站点要求挂徽章/徽标验证 → 加 `要徽章`
-   - 本条发布成功（live 或 submitted）→ 加 `可复用`
-   - 遇到 Cloudflare 盾（Turnstile/质询页，无论过没过）→ 加 `有盾`
-   - 只有付费才能提交（付款墙是唯一提交途径；有免费途径的不加，即使同时提供付费加速）→ 加 `付费`
-   把所打标签记进 evidence。回写内容：
+8. **回写（`item_result`）与受控自动打标（`source_tags`）**：
+   - `live`/`submitted` 回写时必传 `category`（上述 8 类之一）、`classificationConfidence: "high"`、`classificationReason`、`linkType`（`browser inspectLinks` 实测 `dofollow`/`nofollow`）、`paymentType`（`free`/`paid`/`exchange`）与 `discoveredSubmitUrl`（原 `submitUrl` 为空时）；`failed`/`skipped` 明确识别形态时也可传 `category`（服务端仅填空）。
+   - `source_tags` 仅使用 6 组受控标签（审核时效：`即时上线`/`需审核`；徽标：`免徽章`/`要徽章`；链接属性：`dofollow`/`nofollow`；登录：`免登录`/`邮箱注册`/`谷歌登录`/`需人工登录`；费用可用性：`免费`/`付费`/`死链失效`/`无可用入口`；特征：`可复用`/`有盾`/`带验证码`/`表单直填Website`/`正文嵌链`），严禁自造自由报错词；同互斥组新标签自动替换旧冲突标签。回写内容：
    - 核验通过 → `live` + publicUrl + anchorText + targetUrl + evidence（一句话证据）
    - 明确"已提交待审核" → `submitted`
    - CAPTCHA/登录墙/需人工 → `failed` + `manual_required` + 原因（该标签保留为停靠页不关，新开标签继续后续条目）
@@ -100,10 +96,12 @@ user-invocable: true
 
 详细规则：[references/status-model.md](references/status-model.md)（状态映射）、[references/safety.md](references/safety.md)（频控与授权）、[references/evidence.md](references/evidence.md)（什么算已发布）。
 
-六类站点的操作手册（按 category 取用）：
+八类站点的操作手册（按实际留链方式取用）：
+[评论留链](references/playbooks/playbook-comment.md) ·
 [目录/导航](references/playbooks/playbook-directory.md) ·
-[博客评论](references/playbooks/playbook-blog.md) ·
 [论坛](references/playbooks/playbook-forum.md) ·
-[内容站](references/playbooks/playbook-article.md) ·
+[独立博客](references/playbooks/playbook-blog.md) ·
+[个人主页](references/playbooks/playbook-profile.md) ·
 [游戏站](references/playbooks/playbook-gaming.md) ·
-[工具站](references/playbooks/playbook-tools.md)
+[在线检测/工具站](references/playbooks/playbook-tools.md) ·
+[内容站](references/playbooks/playbook-article.md)

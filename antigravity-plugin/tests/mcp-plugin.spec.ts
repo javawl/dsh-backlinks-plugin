@@ -29,7 +29,7 @@ afterEach(() => {
 function createFakeProviders() {
   let heartbeats = 0
   let released: number[] = []
-  const reported: Array<{ itemId: number; status: string }> = []
+  const reported: Array<{ itemId: number; status: string; result: unknown }> = []
   const tagged: Array<{ sourceId: number; names: readonly string[] }> = []
   const addedBadges: Array<{ websiteId: number; badge: BacklinkBadgeInput }> = []
   const removedBadges: Array<{ websiteId: number; backlinkId: number }> = []
@@ -112,7 +112,7 @@ function createFakeProviders() {
       released.push(leaseId)
     },
     async reportItemResult(itemId, result) {
-      reported.push({ itemId, status: result.status })
+      reported.push({ itemId, status: result.status, result })
       return {
         itemId,
         itemStatus: result.status === 'live' || result.status === 'submitted' ? 'executed' : result.status,
@@ -178,6 +178,22 @@ function createFakeProviders() {
             throw new BrowserError('browser context has been closed', 'BROWSER_SESSION_CLOSED')
           }
           commands.push(cmd)
+          if (cmd.kind === 'inspectLinks') {
+            return {
+              kind: 'links',
+              page: cmd.page ?? 'p1',
+              url: 'https://dir1.example.org/tools/demo-app',
+              targetHost: 'demo.example.com',
+              matches: [
+                {
+                  href: 'https://demo.example.com/',
+                  text: 'Demo App',
+                  rel: 'noopener',
+                  linkType: 'dofollow',
+                },
+              ],
+            }
+          }
           if (cmd.kind === 'navigate' || cmd.kind === 'snapshot') {
             return {
               kind: 'page',
@@ -397,7 +413,15 @@ describe('Backlinks MCP Server, Auto-Heartbeat, and MCP App Console', () => {
       })
       expect((mail.content as Array<{ text: string }>)[0]?.text).toContain('482910')
 
-      // Report item result + tag source + release lease
+      // Inspect live page links -> automatically captures dofollow linkType for dir1.example.org
+      const inspectRes = await client.callTool({
+        name: 'backlink_browser',
+        arguments: { action: 'inspectLinks', page: 'group-1', targetUrl: 'https://demo.example.com' },
+      })
+      expect(inspectRes.isError).toBeFalsy()
+      expect((inspectRes.content as Array<{ text: string }>)[0]?.text).toContain('[dofollow]')
+
+      // Report item result (with category, auto-enriched linkType, paymentType=exchange from earlier badge_add, and deterministic auto-tags)
       const itemRes = await client.callTool({
         name: 'backlinks',
         arguments: {
@@ -407,17 +431,53 @@ describe('Backlinks MCP Server, Auto-Heartbeat, and MCP App Console', () => {
           publicUrl: 'https://dir1.example.org/tools/demo-app',
           anchorText: 'Demo App',
           targetUrl: 'https://demo.example.com',
+          category: '导航站',
+          classificationConfidence: 'high',
+          classificationReason: '通过 /submit 提交目录表单上线',
           evidence: '公开详情页已抓取，包含可点击锚文本 Demo App',
         },
       })
       expect(itemRes.isError).toBeFalsy()
-      expect(fakes.getReported()).toEqual([{ itemId: 101, status: 'live' }])
-
-      await client.callTool({
-        name: 'backlinks',
-        arguments: { action: 'source_tags', sourceId: 501, tags: ['免徽章', '可复用'] },
+      expect(fakes.getReported()[0]).toMatchObject({
+        itemId: 101,
+        status: 'live',
+        result: {
+          category: '导航站',
+          classificationConfidence: 'high',
+          linkType: 'dofollow',
+          paymentType: 'exchange',
+        },
       })
-      expect(fakes.getTagged()[0]?.names).toEqual(['免徽章', '可复用'])
+      // Auto-derived deterministic tags fired right after item_result
+      expect(fakes.getTagged()[0]?.names).toEqual(['即时上线', '可复用', '免费', '要徽章', 'dofollow', '邮箱注册'])
+
+      // Explicit source_tags normalizes synonyms, resolves intra-batch exclusive conflicts, and drops unknown noise
+      const tagRes = await client.callTool({
+        name: 'backlinks',
+        arguments: { action: 'source_tags', sourceId: 501, tags: ['免徽章', '有盾', '待审核', '页面超时502'] },
+      })
+      expect(tagRes.isError).toBeFalsy()
+      expect(fakes.getTagged()[1]?.names).toEqual(['免徽章', '有盾', '需审核'])
+      expect((tagRes.content as Array<{ text: string }>)[0]?.text).toContain('dropped: 页面超时502')
+
+      // Comment URL guardrail overrides '博客' -> '评论' automatically
+      const guardedRes = await client.callTool({
+        name: 'backlinks',
+        arguments: {
+          action: 'item_result',
+          itemId: 101,
+          status: 'live',
+          publicUrl: 'https://dir1.example.org/post-1/#comment-999',
+          anchorText: 'Demo App',
+          targetUrl: 'https://demo.example.com',
+          category: '博客',
+          classificationConfidence: 'high',
+        },
+      })
+      expect(guardedRes.isError).toBeFalsy()
+      expect(fakes.getReported()[1]).toMatchObject({
+        result: { category: '评论' },
+      })
 
       await client.callTool({
         name: 'backlinks',
